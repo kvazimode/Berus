@@ -1,0 +1,646 @@
+/* Берусь — клиент без сборки: чистый JS + Alpine.js (вендорен локально).
+   Синхронизация: поллинг /api/sync раз в 30 сек + рефетч при возврате в приложение. */
+'use strict';
+
+const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+const MONTHS_FULL = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+function pad(n) { return String(n).padStart(2, '0'); }
+function localDateStr(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - base64String.length % 4) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
+}
+
+function app() {
+  return {
+    // ------------------------------------------------------------- состояние
+    me: null,
+    users: [], lists: [], notes: [], items: [], shopping: [],
+    tz: '',
+    tab: 'tasks',
+    personFilter: 'all',
+    notesExpanded: false,
+    calCursor: new Date(),
+    selectedDay: null,
+    shopListId: null,
+    shopNewTitle: '',
+    sheet: null, quick: null, noteSheet: null, listSheet: null,
+    settingsOpen: false,
+    loginForm: { login: '', password: '', error: '', busy: false },
+    pwForm: { old: '', new: '' },
+    userForm: { name: '', login: '', password: '' },
+    resetUserId: null, resetPassword: '',
+    push: { permission: 'default', subs: [], bannerDismissed: false },
+    online: true,
+    now: new Date(),
+    toast: null,
+    weekdayNames: WEEKDAYS,
+    pendingItem: null,
+    _toastTimer: null,
+
+    // ------------------------------------------------------------------ init
+    async init() {
+      this.calCursor = new Date();
+      this.calCursor.setDate(1);
+      this.push.permission = ('Notification' in window) ? Notification.permission : 'unsupported';
+
+      if ('serviceWorker' in navigator) {
+        try { await navigator.serviceWorker.register('/sw.js'); }
+        catch (e) { console.warn('SW не зарегистрирован:', e); }
+        navigator.serviceWorker.addEventListener('message', ev => {
+          if (ev.data && ev.data.type === 'sync' && this.me) this.sync();
+        });
+      }
+
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && this.me) this.sync();
+      });
+      window.addEventListener('focus', () => { if (this.me) this.sync(); });
+      setInterval(() => {
+        this.now = new Date();
+        if (this.me && document.visibilityState === 'visible') this.sync();
+      }, 30000);
+
+      const params = new URLSearchParams(location.search);
+      if (params.get('item')) {
+        this.pendingItem = Number(params.get('item'));
+        history.replaceState({}, '', '/');
+      }
+
+      try {
+        const r = await fetch('/api/me', { credentials: 'same-origin' });
+        if (r.ok) { this.me = await r.json(); await this.afterLogin(); }
+      } catch (e) { /* офлайн — покажем форму входа */ }
+    },
+
+    async afterLogin() {
+      await this.sync();
+      try {
+        const cfg = await this.api('GET', '/api/config');
+        this.tz = cfg.tz;
+      } catch (e) { /* не критично */ }
+      if (this.push.permission === 'granted') {
+        try { await this.subscribePush(); } catch (e) { console.warn('push:', e); }
+      }
+    },
+
+    // ------------------------------------------------------------------- api
+    async api(method, path, body) {
+      let r;
+      try {
+        r = await fetch(path, {
+          method,
+          credentials: 'same-origin',
+          headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        });
+      } catch (e) {
+        this.online = false;
+        throw new Error('Нет связи с сервером');
+      }
+      if (r.status === 401) {
+        this.me = null;
+        throw new Error('Сессия истекла — войдите снова');
+      }
+      if (!r.ok) {
+        const data = await r.json().catch(() => ({}));
+        throw new Error(data.detail || `Ошибка ${r.status}`);
+      }
+      this.online = true;
+      return r.status === 204 ? null : r.json();
+    },
+
+    async sync() {
+      try {
+        const r = await fetch('/api/sync', { credentials: 'same-origin' });
+        if (r.status === 401) { this.me = null; return; }
+        if (!r.ok) throw new Error();
+        const d = await r.json();
+        this.me = d.me; this.users = d.users; this.lists = d.lists;
+        this.notes = d.notes; this.items = d.items; this.shopping = d.shopping;
+        this.push.subs = d.push_subs;
+        this.online = true;
+        this.now = new Date();
+        if (this.shopListId === null || !this.shopLists.some(l => l.id === this.shopListId)) {
+          this.shopListId = this.shopLists.length ? this.shopLists[0].id : null;
+        }
+        if (this.pendingItem) {
+          const id = this.pendingItem;
+          this.pendingItem = null;
+          const it = this.items.find(i => i.id === id) || this.shopping.find(i => i.id === id);
+          if (it) this.openItem(it);
+          else this.showToast('Задача не найдена или недоступна');
+        }
+      } catch (e) { this.online = false; }
+    },
+
+    showToast(msg) {
+      this.toast = msg;
+      clearTimeout(this._toastTimer);
+      this._toastTimer = setTimeout(() => { this.toast = null; }, 3000);
+    },
+
+    // ------------------------------------------------------------------ вход
+    async doLogin() {
+      this.loginForm.busy = true; this.loginForm.error = '';
+      try {
+        this.me = await this.api('POST', '/api/login', {
+          login: this.loginForm.login, password: this.loginForm.password,
+        });
+        this.loginForm.password = '';
+        await this.afterLogin();
+      } catch (e) { this.loginForm.error = e.message; }
+      this.loginForm.busy = false;
+    },
+
+    async doLogout() {
+      try { await this.api('POST', '/api/logout'); } catch (e) { /* всё равно выходим */ }
+      this.me = null; this.settingsOpen = false;
+      this.users = []; this.lists = []; this.notes = []; this.items = []; this.shopping = [];
+    },
+
+    async changePassword() {
+      if ((this.pwForm.new || '').length < 4) { this.showToast('Новый пароль слишком короткий'); return; }
+      try {
+        await this.api('POST', '/api/me/password', {
+          old_password: this.pwForm.old, new_password: this.pwForm.new,
+        });
+        this.pwForm = { old: '', new: '' };
+        this.showToast('Пароль изменён');
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async addUser() {
+      try {
+        await this.api('POST', '/api/users', this.userForm);
+        this.userForm = { name: '', login: '', password: '' };
+        await this.sync();
+        this.showToast('Член семьи добавлен');
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async resetUserPassword(u) {
+      if ((this.resetPassword || '').length < 4) { this.showToast('Пароль слишком короткий'); return; }
+      try {
+        await this.api('POST', `/api/users/${u.id}/password`, { password: this.resetPassword });
+        this.resetUserId = null; this.resetPassword = '';
+        this.showToast(`Пароль для ${u.name} сброшен`);
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    // ------------------------------------------------------------------ пуш
+    get pushStatusText() {
+      if (this.push.permission === 'unsupported') return 'Браузер не поддерживает web push';
+      if (this.push.permission === 'denied') return 'Заблокированы в настройках браузера';
+      if (this.push.permission === 'default') return 'Разрешение ещё не запрошено';
+      return this.push.subs.length
+        ? `Включены · устройств: ${this.push.subs.length}`
+        : 'Разрешены, но подписка не оформлена';
+    },
+
+    async enablePush() {
+      if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+        this.showToast('Браузер не поддерживает web push'); return;
+      }
+      let perm;
+      try { perm = await Notification.requestPermission(); }  // жест пользователя!
+      catch (e) { this.showToast('Не удалось запросить разрешение'); return; }
+      this.push.permission = perm;
+      if (perm === 'granted') {
+        try { await this.subscribePush(); this.showToast('Уведомления включены'); }
+        catch (e) { this.showToast('Не удалось подписаться: ' + e.message); }
+      } else if (perm === 'denied') {
+        this.showToast('Уведомления заблокированы — разрешите их в настройках сайта');
+      }
+    },
+
+    async subscribePush() {
+      const reg = await navigator.serviceWorker.ready;
+      const { public_key } = await this.api('GET', '/api/push/key');
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(public_key),
+        });
+      }
+      const j = sub.toJSON();
+      await this.api('POST', '/api/push/subscribe', {
+        endpoint: j.endpoint, keys: j.keys, label: this.deviceLabel(),
+      });
+      await this.sync();
+    },
+
+    deviceLabel() {
+      const ua = navigator.userAgent;
+      let browser = 'Браузер';
+      if (/YaBrowser\//.test(ua)) browser = 'Яндекс Браузер';
+      else if (/SamsungBrowser\//.test(ua)) browser = 'Samsung Internet';
+      else if (/Firefox\//.test(ua)) browser = 'Firefox';
+      else if (/Edg\//.test(ua)) browser = 'Edge';
+      else if (/OPR\//.test(ua)) browser = 'Opera';
+      else if (/Chrome\//.test(ua)) browser = 'Chrome';
+      const model = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build\/[^)]*)?\)/);
+      const android = ua.match(/Android\s([\d.]+)/);
+      const device = model ? model[1].trim() : (android ? 'Android ' + android[1] : 'Устройство');
+      return `${device} · ${browser}`;
+    },
+
+    async testPush() {
+      try {
+        const r = await this.api('POST', '/api/push/test');
+        this.showToast(`Отправлено на устройств: ${r.sent}`);
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async removeSub(s) {
+      try {
+        await this.api('DELETE', `/api/push/subs/${s.id}`);
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.ready;
+          const sub = await reg.pushManager.getSubscription();
+          if (sub && sub.endpoint === s.endpoint) await sub.unsubscribe();
+        }
+        await this.sync();
+        this.showToast('Устройство удалено');
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    // ------------------------------------------------------------- вычисляемое
+    get taskLists() { return this.lists.filter(l => l.type === 'tasks'); },
+    get shopLists() { return this.lists.filter(l => l.type === 'shopping'); },
+    get activeShopList() { return this.shopLists.find(l => l.id === this.shopListId) || null; },
+    get shownNotes() { return this.notesExpanded ? this.notes : this.notes.slice(0, 3); },
+
+    personMatch(it) {
+      if (!this.me) return false;
+      if (this.personFilter === 'all') return true;
+      if (this.personFilter === 'mine') return it.assigned_to === this.me.id;
+      return it.assigned_to === this.personFilter;
+    },
+
+    get feedSections() {
+      const now = this.now;
+      const today = localDateStr(now);
+      const overdue = [], todayItems = [], later = [], nodate = [];
+      for (const it of this.items) {
+        if (it.kind !== 'task' || it.status !== 'open' || !this.personMatch(it)) continue;
+        if (!it.due_at) { nodate.push(it); continue; }
+        const d = new Date(it.due_at);
+        if (d < now) overdue.push(it);
+        else if (localDateStr(d) === today) todayItems.push(it);
+        else later.push(it);
+      }
+      const cmp = (a, b) => (a.due_at || '').localeCompare(b.due_at || '') || a.id - b.id;
+      overdue.sort(cmp); todayItems.sort(cmp); later.sort(cmp);
+      nodate.sort((a, b) => b.id - a.id);
+      return [
+        { key: 'overdue', title: 'Просрочено', items: overdue },
+        { key: 'today', title: 'Сегодня', items: todayItems },
+        { key: 'later', title: 'Позже', items: later },
+        { key: 'nodate', title: 'Без даты', items: nodate },
+      ];
+    },
+
+    get feedCount() { return this.feedSections.reduce((n, s) => n + s.items.length, 0); },
+
+    get calTitle() {
+      return `${MONTHS_FULL[this.calCursor.getMonth()]} ${this.calCursor.getFullYear()}`;
+    },
+
+    get calCells() {
+      const cursor = this.calCursor;
+      const first = new Date(cursor.getFullYear(), cursor.getMonth(), 1);
+      const start = new Date(first);
+      start.setDate(1 - ((first.getDay() + 6) % 7));  // неделя с понедельника
+      const byDate = {};
+      for (const it of this.items) {
+        if (!it.due_at) continue;
+        const ds = localDateStr(new Date(it.due_at));
+        (byDate[ds] = byDate[ds] || []).push(it);
+      }
+      const today = localDateStr(this.now);
+      const cells = [];
+      for (let i = 0; i < 42; i++) {
+        const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + i);
+        const ds = localDateStr(d);
+        const dayItems = byDate[ds] || [];
+        cells.push({
+          ds, day: d.getDate(),
+          inMonth: d.getMonth() === cursor.getMonth(),
+          today: ds === today,
+          count: dayItems.length,
+          dots: dayItems.slice(0, 3).map(it => ({
+            color: it.kind === 'event' ? '#6366f1' : (it.assigned_to_color || '#9ca3af'),
+            past: this.isPastEvent(it) || it.status === 'done',
+          })),
+        });
+      }
+      return cells;
+    },
+
+    get dayItems() {
+      if (!this.selectedDay) return [];
+      return this.items
+        .filter(it => it.due_at && localDateStr(new Date(it.due_at)) === this.selectedDay)
+        .sort((a, b) => (b.is_all_day - a.is_all_day) || (a.due_at || '').localeCompare(b.due_at || '') || a.id - b.id);
+    },
+
+    get shopItems() {
+      return this.shopping
+        .filter(it => it.list_id === this.shopListId)
+        .sort((a, b) => (a.status === 'done') - (b.status === 'done') || a.id - b.id);
+    },
+    get shopDoneCount() { return this.shopItems.filter(it => it.status === 'done').length; },
+    get shopCountText() {
+      const total = this.shopItems.length;
+      return total ? `${total - this.shopDoneCount} из ${total} осталось купить` : '';
+    },
+
+    isPastEvent(it) {
+      return it.kind === 'event' && it.repeat === 'none' && it.due_at && new Date(it.due_at) < this.now;
+    },
+
+    // ------------------------------------------------------------- форматтеры
+    fmtDue(it) {
+      if (!it.due_at) return '';
+      const d = new Date(it.due_at);
+      const ds = localDateStr(d);
+      const today = localDateStr(this.now);
+      const tomorrow = localDateStr(new Date(this.now.getFullYear(), this.now.getMonth(), this.now.getDate() + 1));
+      if (it.is_all_day) {
+        if (ds === today) return 'сегодня';
+        if (ds === tomorrow) return 'завтра';
+        return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}`;
+      }
+      const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+      if (ds === today) return `сегодня ${time}`;
+      if (ds === tomorrow) return `завтра ${time}`;
+      return `${d.getDate()} ${MONTHS_SHORT[d.getMonth()]}, ${time}`;
+    },
+    fmtTime(it) {
+      const d = new Date(it.due_at);
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    },
+    fmtDateTime(iso) {
+      if (!iso) return '';
+      return new Date(iso).toLocaleString('ru-RU', {
+        day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+      });
+    },
+    fmtDayTitle(ds) {
+      if (!ds) return '';
+      const [y, m, d] = ds.split('-').map(Number);
+      return new Date(y, m - 1, d).toLocaleDateString('ru-RU', {
+        weekday: 'short', day: 'numeric', month: 'long',
+      });
+    },
+    visLabel(obj) {
+      if (obj.visibility === 'everyone') return 'всем';
+      if (obj.visibility === 'private') return 'только мне';
+      const names = (obj.shared_with || [])
+        .map(id => (this.users.find(u => u.id === id) || {}).name)
+        .filter(Boolean);
+      return 'выбранным: ' + (names.join(', ') || '—');
+    },
+
+    // --------------------------------------------------------------- календарь
+    calPrev() { this.calCursor = new Date(this.calCursor.getFullYear(), this.calCursor.getMonth() - 1, 1); },
+    calNext() { this.calCursor = new Date(this.calCursor.getFullYear(), this.calCursor.getMonth() + 1, 1); },
+    calToday() {
+      this.calCursor = new Date(); this.calCursor.setDate(1);
+      this.selectedDay = localDateStr(new Date());
+    },
+    selectDay(ds) { this.selectedDay = this.selectedDay === ds ? null : ds; },
+
+    // ------------------------------------------------------------ шторка задачи
+    openItem(it) {
+      const due = it.due_at ? new Date(it.due_at) : null;
+      const offset = it.remind_offset_min;
+      const presets = ['0', '15', '60', '1440'];
+      this.sheet = {
+        id: it.id, kind: it.kind, title: it.title, description: it.description || '',
+        assigned_to: it.assigned_to, visibility: it.visibility,
+        shared_with: [...(it.shared_with || [])], list_id: it.list_id,
+        due_date: due ? localDateStr(due) : '',
+        due_time: due ? `${pad(due.getHours())}:${pad(due.getMinutes())}` : '',
+        is_all_day: !!it.is_all_day,
+        remind: (offset === null || offset === undefined) ? 'none'
+          : (presets.includes(String(offset)) ? String(offset) : 'custom'),
+        remind_custom_min: offset ?? 60,
+        repeat: it.repeat, repeat_weekdays: [...(it.repeat_weekdays || [])],
+        status: it.status, done_by_name: it.done_by_name, done_at: it.done_at,
+        busy: false,
+      };
+    },
+
+    composeDue(form) {
+      if (!form.due_date) return null;
+      const time = form.is_all_day ? '00:00' : (form.due_time || '00:00');
+      return new Date(`${form.due_date}T${time}:00`).toISOString();
+    },
+    remindOffset(form) {
+      if (!form.due_date || form.remind === 'none') return null;
+      if (form.remind === 'custom') return Number(form.remind_custom_min) || 0;
+      return Number(form.remind);
+    },
+    toggleShared(form, uid) {
+      const i = form.shared_with.indexOf(uid);
+      if (i >= 0) form.shared_with.splice(i, 1); else form.shared_with.push(uid);
+    },
+    toggleWeekday(form, i) {
+      const at = form.repeat_weekdays.indexOf(i);
+      if (at >= 0) form.repeat_weekdays.splice(at, 1); else form.repeat_weekdays.push(i);
+    },
+
+    async saveItem() {
+      const s = this.sheet;
+      if (!s.title.trim()) { this.showToast('Введите название'); return; }
+      s.busy = true;
+      try {
+        await this.api('PATCH', `/api/items/${s.id}`, {
+          title: s.title, kind: s.kind, description: s.description,
+          assigned_to: s.assigned_to, visibility: s.visibility, shared_with: s.shared_with,
+          list_id: s.list_id, due_at: this.composeDue(s), is_all_day: s.is_all_day,
+          remind_offset_min: this.remindOffset(s), repeat: s.repeat,
+          repeat_weekdays: s.repeat_weekdays,
+        });
+        this.sheet = null;
+        await this.sync();
+        this.showToast('Сохранено');
+      } catch (e) { this.showToast(e.message); }
+      if (this.sheet) this.sheet.busy = false;
+    },
+
+    async deleteItem() {
+      const s = this.sheet;
+      if (!confirm(`Удалить «${s.title}»?`)) return;
+      try {
+        await this.api('DELETE', `/api/items/${s.id}`);
+        this.sheet = null;
+        await this.sync();
+        this.showToast('Удалено');
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async takeItem() {
+      try {
+        await this.api('POST', `/api/items/${this.sheet.id}/take`);
+        this.sheet = null;
+        await this.sync();
+        this.showToast('Вы взялись за задачу');
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async doneFromSheet(done) {
+      try {
+        await this.api('POST', `/api/items/${this.sheet.id}/done`, { done });
+        this.sheet = null;
+        await this.sync();
+        this.showToast(done ? 'Выполнено' : 'Возвращено в работу');
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async toggleDone(it) {
+      try {
+        await this.api('POST', `/api/items/${it.id}/done`, { done: it.status !== 'done' });
+        await this.sync();
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    // ---------------------------------------------------------- быстрое добавление
+    openQuickAdd(dateStr) {
+      this.quick = {
+        title: '', kind: 'task', assigned_to: this.me.id,
+        visibility: 'everyone', shared_with: [],
+        list_id: this.taskLists.length ? this.taskLists[0].id : null,
+        due_date: dateStr || '', due_time: dateStr ? '09:00' : '',
+        is_all_day: false, remind: '60', remind_custom_min: 60, busy: false,
+      };
+    },
+
+    async saveQuick() {
+      const q = this.quick;
+      if (!q.title.trim()) { this.showToast('Введите название'); return; }
+      q.busy = true;
+      try {
+        await this.api('POST', '/api/items', {
+          title: q.title, kind: q.kind, assigned_to: q.assigned_to,
+          visibility: q.visibility, shared_with: q.shared_with, list_id: q.list_id,
+          due_at: this.composeDue(q), is_all_day: q.is_all_day,
+          remind_offset_min: this.remindOffset(q),
+        });
+        this.quick = null;
+        await this.sync();
+        this.showToast('Добавлено');
+      } catch (e) { this.showToast(e.message); }
+      if (this.quick) this.quick.busy = false;
+    },
+
+    // ------------------------------------------------------------------ записки
+    openNote(n) {
+      this.noteSheet = {
+        id: n ? n.id : null,
+        title: n ? n.title : '', body: n ? n.body : '',
+        visibility: n ? n.visibility : 'everyone',
+        shared_with: n ? [...(n.shared_with || [])] : [],
+        pinned: n ? !!n.pinned : false,
+        updated_by_name: n ? n.updated_by_name : null,
+        updated_at: n ? n.updated_at : null,
+      };
+    },
+
+    async saveNote() {
+      const n = this.noteSheet;
+      if (!n.title.trim() && !n.body.trim()) { this.showToast('Записка пуста'); return; }
+      try {
+        const payload = {
+          title: n.title, body: n.body, visibility: n.visibility,
+          shared_with: n.shared_with, pinned: n.pinned,
+        };
+        if (n.id) await this.api('PATCH', `/api/notes/${n.id}`, payload);
+        else await this.api('POST', '/api/notes', payload);
+        this.noteSheet = null;
+        await this.sync();
+        this.showToast('Записка сохранена');
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async deleteNote() {
+      if (!confirm('Удалить записку?')) return;
+      try {
+        await this.api('DELETE', `/api/notes/${this.noteSheet.id}`);
+        this.noteSheet = null;
+        await this.sync();
+        this.showToast('Записка удалена');
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    // ------------------------------------------------------------------ списки
+    openList(l, type) {
+      this.listSheet = {
+        id: l ? l.id : null,
+        type: l ? l.type : (type || 'tasks'),
+        title: l ? l.title : '',
+        visibility: l ? l.visibility : 'everyone',
+        shared_with: l ? [...(l.shared_with || [])] : [],
+      };
+    },
+
+    async saveList() {
+      const l = this.listSheet;
+      if (!l.title.trim()) { this.showToast('Введите название'); return; }
+      try {
+        const payload = { title: l.title, visibility: l.visibility, shared_with: l.shared_with };
+        if (l.id) await this.api('PATCH', `/api/lists/${l.id}`, payload);
+        else await this.api('POST', '/api/lists', { ...payload, type: l.type });
+        this.listSheet = null;
+        await this.sync();
+        this.showToast('Список сохранён');
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async deleteList() {
+      const l = this.listSheet;
+      if (!confirm(`Удалить список «${l.title}» вместе со всеми пунктами?`)) return;
+      try {
+        await this.api('DELETE', `/api/lists/${l.id}`);
+        this.listSheet = null;
+        await this.sync();
+        this.showToast('Список удалён');
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    // ------------------------------------------------------------------ покупки
+    async addShopItem() {
+      const title = this.shopNewTitle.trim();
+      if (!title || !this.shopListId) return;
+      try {
+        await this.api('POST', '/api/items', { title, list_id: this.shopListId });
+        this.shopNewTitle = '';
+        await this.sync();
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async deleteShopItem(it) {
+      if (!confirm(`Удалить «${it.title}»?`)) return;
+      try {
+        await this.api('DELETE', `/api/items/${it.id}`);
+        await this.sync();
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async clearShopDone() {
+      if (!confirm(`Убрать купленное (${this.shopDoneCount})?`)) return;
+      try {
+        await this.api('DELETE', `/api/lists/${this.shopListId}/items/done`);
+        await this.sync();
+        this.showToast('Купленное убрано');
+      } catch (e) { this.showToast(e.message); }
+    },
+  };
+}

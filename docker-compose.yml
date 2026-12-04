@@ -1,0 +1,23 @@
+services:
+  berus:
+    build: .
+    image: berus
+    container_name: berus
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-8080}:${PORT:-8080}"
+    environment:
+      BASE_URL: ${BASE_URL:-https://berus.example.com}
+      TZ: ${TZ:-Europe/Moscow}
+      PORT: ${PORT:-8080}
+      DATA_DIR: /data
+      ADMIN_LOGIN: ${ADMIN_LOGIN:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    volumes:
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8080')+'/api/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

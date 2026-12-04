@@ -1,0 +1,427 @@
+"""Смоук-тест приёмки Берусь.
+
+Запуск: python tests/smoke.py  (нужен httpx: pip install httpx)
+Реальные пуш-сервисы не используются: push._deliver подменяется рекордером.
+"""
+import json
+import os
+import sys
+import tempfile
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="berus-test-", dir="/tmp/opencode")
+os.environ["BASE_URL"] = "http://testserver"
+os.environ["TZ"] = "Europe/Moscow"
+os.environ["ADMIN_LOGIN"] = "admin"
+os.environ["ADMIN_PASSWORD"] = "admin123"
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import requests  # noqa: E402  (зависимость pywebpush)
+from fastapi.testclient import TestClient  # noqa: E402
+from itsdangerous import TimestampSigner  # noqa: E402
+from pywebpush import WebPushException  # noqa: E402
+
+from app import auth, db, push, scheduler  # noqa: E402
+from app.main import app  # noqa: E402
+
+# --------------------------------------------------------------- рекордер пушей
+SENT: list[tuple[int, dict]] = []  # (user_id, payload)
+
+
+def fake_deliver(sub, payload):
+    SENT.append((sub["user_id"], payload))
+    return True
+
+
+ORIGINAL_DELIVER = push._deliver  # настоящая реализация — для теста 404/410
+push._deliver = fake_deliver
+scheduler.start = lambda: None  # планировщиком управляем вручную через tick()
+
+import logging  # noqa: E402
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+PASSED = 0
+
+
+def ok(name, cond):
+    global PASSED
+    assert cond, f"ПРОВАЛ: {name}"
+    PASSED += 1
+    print(f"  ✔ {name}")
+
+
+def recipients():
+    return sorted({uid for uid, _ in SENT})
+
+
+def clear():
+    SENT.clear()
+
+
+def iso_in(**kw):
+    return db.iso(db.utcnow() + timedelta(**kw))
+
+
+def login(client, login_, password):
+    r = client.post("/api/login", json={"login": login_, "password": password})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def main():
+    with TestClient(app) as admin:
+        mama, papa = TestClient(app), TestClient(app)
+        anon = TestClient(app)
+
+        print("== статика и PWA ==")
+        r = admin.get("/")
+        ok("index отдаётся и содержит «Берусь»", r.status_code == 200 and "Берусь" in r.text)
+        ok("sw.js отдаётся, кнопка «Берусь» на месте",
+           admin.get("/sw.js").status_code == 200 and "Берусь" in admin.get("/sw.js").text)
+        mf = admin.get("/manifest.json").json()
+        ok("manifest name/short_name = Берусь", mf["name"] == "Берусь" and mf["short_name"] == "Берусь")
+        ok("manifest display standalone, scope /", mf["display"] == "standalone" and mf["scope"] == "/")
+        ok("alpine вендорен", admin.get("/vendor/alpine.min.js").status_code == 200)
+        for icon in ("icon-192.png", "icon-512.png", "badge-96.png"):
+            ok(f"иконка {icon}", admin.get(f"/icons/{icon}").status_code == 200)
+        ok("health", admin.get("/api/health").json()["ok"] is True)
+
+        print("== вход и люди ==")
+        ok("неверный пароль -> 401",
+           admin.post("/api/login", json={"login": "admin", "password": "no"}).status_code == 401)
+        login(admin, "admin", "admin123")
+        me = admin.get("/api/me").json()
+        admin_id = me["id"]
+        ok("админ создан при первом запуске", me["is_admin"] and me["login"] == "admin")
+        u_mama = admin.post("/api/users", json={"name": "Мама", "login": "mama", "password": "mama123"}).json()
+        u_papa = admin.post("/api/users", json={"name": "Папа", "login": "papa", "password": "papa123"}).json()
+        ok("дубликат логина -> 409",
+           admin.post("/api/users", json={"name": "X", "login": "mama", "password": "xxxx"}).status_code == 409)
+        login(mama, "mama", "mama123")
+        login(papa, "papa", "papa123")
+        ok("не-админ не видит логины", "login" not in mama.get("/api/users").json()[0])
+        ok("админ видит логины", "login" in admin.get("/api/users").json()[0])
+        ok("не-админ не может добавлять людей",
+           mama.post("/api/users", json={"name": "X", "login": "x", "password": "xxxx"}).status_code == 403)
+        lists = admin.get("/api/lists").json()
+        ok("списки по умолчанию созданы",
+           any(l["title"] == "Общие дела" and l["type"] == "tasks" for l in lists)
+           and any(l["type"] == "shopping" for l in lists))
+        tasks_list = next(l for l in lists if l["type"] == "tasks")
+        shop_list = next(l for l in lists if l["type"] == "shopping")
+
+        # фейковые подписки всем — чтобы рекордер видел получателей пушей
+        def register_sub(client, login_):
+            r = client.post("/api/push/subscribe", json={
+                "endpoint": f"https://push.example.com/sub-{login_}",
+                "keys": {"p256dh": "BP" + "a" * 85, "auth": "x" * 22},
+                "label": f"{login_} · Chrome"})
+            assert r.status_code == 200, r.text
+        register_sub(admin, "admin")
+        register_sub(mama, "mama")
+        register_sub(papa, "papa")
+        clear()
+
+        print("== cookie: HttpOnly, Secure по X-Forwarded-Proto, скольжение ==")
+        c2 = TestClient(app)
+        r = c2.post("/api/login", json={"login": "mama", "password": "mama123"},
+                    headers={"X-Forwarded-Proto": "https"})
+        cookie = r.headers.get("set-cookie", "")
+        ok("HttpOnly", "HttpOnly" in cookie)
+        ok("Secure за https-прокси", "Secure" in cookie)
+        ok("SameSite=Lax", "SameSite=lax" in cookie.lower() or "samesite=lax" in cookie.lower())
+        r2 = c2.post("/api/login", json={"login": "mama", "password": "mama123"})
+        ok("без https Secure нет", "Secure" not in r2.headers.get("set-cookie", ""))
+        # старая cookie (>1 дня, но <90 дней) -> должна продлиться
+        old = int(time.time()) - 2 * 86400
+        with mock.patch.object(TimestampSigner, "get_timestamp", return_value=old):
+            token = auth._get_serializer().dumps({"uid": u_mama["id"]})
+        c3 = TestClient(app)
+        c3.cookies.set(auth.COOKIE_NAME, token)
+        r = c3.get("/api/me")
+        ok("скользящая сессия продлевается", r.status_code == 200 and "set-cookie" in r.headers)
+        # просроченная (>90 дней) -> 401
+        expired = int(time.time()) - 91 * 86400
+        with mock.patch.object(TimestampSigner, "get_timestamp", return_value=expired):
+            token = auth._get_serializer().dumps({"uid": u_mama["id"]})
+        c4 = TestClient(app)
+        c4.cookies.set(auth.COOKIE_NAME, token)
+        ok("сессия >90 дней -> 401", c4.get("/api/me").status_code == 401)
+
+        print("== триггер 1: задача на другого ==")
+        clear()
+        due = iso_in(days=1)
+        it = mama.post("/api/items", json={"title": "Записать к врачу", "assigned_to": u_papa["id"],
+                                           "due_at": due, "remind_offset_min": None}).json()
+        ok("пуш только исполнителю", recipients() == [u_papa["id"]])
+        ok("текст «{создатель}: {название}, {срок}»",
+           SENT[0][1]["body"].startswith("Мама: Записать к врачу, ") and "завтра" in SENT[0][1]["body"])
+        ok("deep-link ведёт на задачу", SENT[0][1]["url"] == f"http://testserver/?item={it['id']}")
+        ok("кнопки «Берусь» нет", SENT[0][1]["take"] is False)
+
+        print("== приёмка 1: задача на себя -> без пуша ==")
+        clear()
+        mama.post("/api/items", json={"title": "Моя личная", "assigned_to": u_mama["id"]})
+        ok("пушей нет", not SENT)
+
+        print("== триггер 2 + приёмка 3: без исполнителя -> «Возьмётесь?» + Берусь ==")
+        clear()
+        it_free = mama.post("/api/items", json={"title": "Помыть окна"}).json()
+        ok("пуш всем видящим кроме автора", recipients() == sorted([admin_id, u_papa["id"]]))
+        ok("текст и кнопка", "Возьмётесь?" in SENT[0][1]["body"] and SENT[0][1]["take"] is True)
+        clear()
+        r = papa.post(f"/api/items/{it_free['id']}/take")
+        ok("take назначает на нажавшего", r.status_code == 200 and r.json()["assigned_to"] == u_papa["id"])
+        ok("триггер 6: пуш создателю «взял(а)», себе не шлёт",
+           recipients() == [u_mama["id"]] and SENT[0][1]["body"].startswith("Папа взял(а):"))
+        ok("повторный take -> 409", papa.post(f"/api/items/{it_free['id']}/take").status_code == 409)
+        ok("take без сессии -> 401", anon.post(f"/api/items/{it_free['id']}/take").status_code == 401)
+
+        print("== приёмка 4: private ==")
+        clear()
+        it_priv = mama.post("/api/items", json={"title": "Сюрприз", "visibility": "private"}).json()
+        ok("приватная без исполнителя: пушей нет (видит только автор)", not SENT)
+        ok("папа не видит", all(i["id"] != it_priv["id"] for i in papa.get("/api/items").json()))
+        ok("мама видит", any(i["id"] == it_priv["id"] for i in mama.get("/api/items").json()))
+        clear()
+        r = mama.patch(f"/api/items/{it_priv['id']}", json={"assigned_to": u_papa["id"]})
+        ok("после назначения видит исполнитель",
+           any(i["id"] == it_priv["id"] for i in papa.get("/api/items").json()))
+        ok("триггер 3: пуш новому исполнителю", recipients() == [u_papa["id"]])
+        ok("админ приватную не видит", all(i["id"] != it_priv["id"] for i in admin.get("/api/items").json()))
+
+        print("== приёмка 5: selected ==")
+        it_sel = mama.post("/api/items", json={"title": "Только своим", "visibility": "selected",
+                                               "shared_with": [u_papa["id"]]}).json()
+        ok("выбранный видит", any(i["id"] == it_sel["id"] for i in papa.get("/api/items").json()))
+        ok("невыбранный не видит", all(i["id"] != it_sel["id"] for i in admin.get("/api/items").json()))
+
+        print("== приёмка 13: видимость списка не ограничивает задачу ==")
+        priv_list = mama.post("/api/lists", json={"title": "Мамин список", "type": "tasks",
+                                                  "visibility": "private"}).json()
+        it_in_priv = mama.post("/api/items", json={"title": "Видна всем", "list_id": priv_list["id"],
+                                                   "visibility": "everyone"}).json()
+        ok("папа не видит список", all(l["id"] != priv_list["id"] for l in papa.get("/api/lists").json()))
+        ok("папа видит задачу из невидимого списка (лента)",
+           any(i["id"] == it_in_priv["id"] for i in papa.get("/api/items").json()))
+        ok("папа видит задачу в синке",
+           any(i["id"] == it_in_priv["id"] for i in papa.get("/api/sync").json()["items"]))
+
+        print("== напоминания (приёмка 6, 7) ==")
+        clear()
+        ev = mama.post("/api/items", json={"title": "Спектакль", "kind": "event",
+                                           "due_at": iso_in(minutes=50), "remind_offset_min": 60}).json()
+        ok("remind_at = due - 1ч (в прошлом для теста)", ev["remind_at"] < db.now_iso())
+        ok("событие без чекбокса: done -> 400",
+           papa.post(f"/api/items/{ev['id']}/done", json={"done": True}).status_code == 400)
+        scheduler.tick()
+        ok("напоминание всем видящим (событие без исполнителя)",
+           recipients() == sorted([admin_id, u_mama["id"], u_papa["id"]]))
+        ok("текст напоминания", SENT[0][1]["title"] == "Напоминание" and "Спектакль" in SENT[0][1]["body"])
+        clear()
+        scheduler.tick()
+        ok("повторно не напоминает (last_reminded_at)", not SENT)
+        clear()
+        t_rem = mama.post("/api/items", json={"title": "Позвонить", "assigned_to": u_papa["id"],
+                                              "due_at": iso_in(minutes=30), "remind_offset_min": 60}).json()
+        scheduler.tick()
+        ok("напоминание задачи — только исполнителю", recipients() == [u_papa["id"]])
+
+        print("== приёмка 8: повторяющаяся задача ==")
+        clear()
+        t_daily = mama.post("/api/items", json={"title": "Таблетки", "assigned_to": u_papa["id"],
+                                                "due_at": iso_in(days=-1), "repeat": "daily",
+                                                "remind_offset_min": None}).json()
+        clear()  # отсекаем пуш назначения (триггер 1)
+        r = papa.post(f"/api/items/{t_daily['id']}/done", json={"done": True}).json()
+        ok("статус снова open", r["status"] == "open")
+        ok("переехала в будущее", r["due_at"] > db.now_iso())
+        ok("done_by/done_at перезаписаны", r["done_by"] == u_papa["id"] and r["done_at"])
+        ok("триггер 5: пуш создателю", recipients() == [u_mama["id"]]
+           and SENT[0][1]["body"].startswith("Папа выполнил(а):"))
+        # weekly: прошлый понедельник (10:00 в TZ семьи) -> следующий понедельник
+        local_now = db.utcnow().astimezone(db.family_tz())
+        last_mon = (local_now - timedelta(days=local_now.weekday() + 7)).replace(
+            hour=10, minute=0, second=0, microsecond=0)
+        t_weekly = mama.post("/api/items", json={"title": "Мусор", "due_at": db.iso(last_mon),
+                                                 "repeat": "weekly", "repeat_weekdays": [0],
+                                                 "remind_offset_min": None}).json()
+        r = papa.post(f"/api/items/{t_weekly['id']}/done", json={"done": True}).json()
+        nxt = db.parse_iso(r["due_at"]).astimezone(db.family_tz())
+        ok("weekly переехал на понедельник в будущем", nxt.weekday() == 0 and r["due_at"] > db.now_iso())
+        # monthly: якорь 31 не сползает (31 дек -> 31 янв -> 28 фев -> 31 мар)
+        t_month = mama.post("/api/items", json={"title": "31-го", "due_at": "2026-12-31T09:00:00Z",
+                                                "repeat": "monthly", "remind_offset_min": None}).json()
+        r1 = papa.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
+        r2 = papa.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
+        r3 = papa.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
+        ok("monthly 31->31->28->31 (якорь сохранён)",
+           r1["due_at"] == "2027-01-31T09:00:00Z" and r2["due_at"] == "2027-02-28T09:00:00Z"
+           and r3["due_at"] == "2027-03-31T09:00:00Z")
+        # правка названия не сбрасывает якорь
+        papa.patch(f"/api/items/{t_month['id']}", json={"title": "31-го (правка)"})
+        r4 = papa.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
+        ok("якорь жив после правки", r4["due_at"] == "2027-04-30T09:00:00Z")
+
+        print("== приёмка 9: повторяющееся событие переносится само ==")
+        clear()
+        ev_daily = mama.post("/api/items", json={"title": "Зарядка", "kind": "event",
+                                                 "due_at": iso_in(days=-1), "repeat": "daily",
+                                                 "remind_offset_min": None}).json()
+        scheduler.tick()
+        synced = next(i for i in mama.get("/api/items").json() if i["id"] == ev_daily["id"])
+        ok("событие само переехало в будущее", synced["due_at"] > db.now_iso())
+        ok("remind_at пересчитан", synced["remind_at"] == scheduler.remind_at_for(synced["due_at"], None))
+        ok("last_reminded_at сброшен", synced["last_reminded_at"] is None)
+        ok("пушей при переносе нет (без напоминания)", not SENT)
+        # регресс: повторяющееся событие с напоминанием «в момент» (offset 0)
+        clear()
+        ev0 = mama.post("/api/items", json={"title": "Зарядка в момент", "kind": "event",
+                                            "due_at": iso_in(minutes=-1), "repeat": "daily",
+                                            "remind_offset_min": 0}).json()
+        scheduler.tick()
+        ok("offset 0: напоминание сработало до переноса",
+           any(p["title"] == "Напоминание" and "Зарядка в момент" in p["body"] for _, p in SENT))
+        synced0 = next(i for i in mama.get("/api/items").json() if i["id"] == ev0["id"])
+        ok("offset 0: событие всё равно переехало", synced0["due_at"] > db.now_iso())
+
+        print("== приёмка 10: покупки без пушей ==")
+        clear()
+        shop_it = mama.post("/api/items", json={"title": "Молоко", "list_id": shop_list["id"]}).json()
+        ok("создание пункта покупок без пуша", not SENT)
+        ok("пункт покупок не в ленте дел", all(i["id"] != shop_it["id"] for i in mama.get("/api/items").json()))
+        ok("пункт покупок в синке отдельным блоком",
+           any(i["id"] == shop_it["id"] for i in mama.get("/api/sync").json()["shopping"]))
+        papa.post(f"/api/items/{shop_it['id']}/done", json={"done": True})
+        ok("чекбокс покупок без пуша", not SENT)
+        r = mama.delete(f"/api/lists/{shop_list['id']}/items/done")
+        ok("«убрать купленное» удаляет", r.json()["deleted"] == 1)
+        # видимость покупок наследуется от списка
+        priv_shop = mama.post("/api/lists", json={"title": "Личные покупки", "type": "shopping",
+                                                  "visibility": "private"}).json()
+        ps_it = mama.post("/api/items", json={"title": "Секрет", "list_id": priv_shop["id"]}).json()
+        ok("приватный список покупок: папа не видит пункты",
+           all(i["id"] != ps_it["id"] for i in papa.get("/api/sync").json()["shopping"]))
+        ok("мама видит", any(i["id"] == ps_it["id"] for i in mama.get("/api/sync").json()["shopping"]))
+
+        print("== приёмка 11: записки ==")
+        clear()
+        note = mama.post("/api/notes", json={"title": "Wifi", "body": "пароль: ромашка"}).json()
+        ok("создание записки без пуша", not SENT)
+        ok("записка видна всем", any(n["id"] == note["id"] for n in papa.get("/api/notes").json()))
+        r = papa.patch(f"/api/notes/{note['id']}", json={"body": "пароль: василёк"})
+        ok("коллаборативная правка любым видящим", r.status_code == 200 and r.json()["updated_by"] == u_papa["id"])
+        ok("создатель по-прежнему видит", any(n["id"] == note["id"] for n in mama.get("/api/notes").json()))
+        priv_note = mama.post("/api/notes", json={"title": "Личное", "body": "тсc", "visibility": "private"}).json()
+        ok("приватная записка не видна папе", all(n["id"] != priv_note["id"] for n in papa.get("/api/notes").json()))
+        ok("правка записки без пуша", not SENT)
+
+        print("== триггер 5: завершение создателем -> без пуша ==")
+        clear()
+        t_own = mama.post("/api/items", json={"title": "Своя задача", "assigned_to": u_mama["id"]}).json()
+        mama.post(f"/api/items/{t_own['id']}/done", json={"done": True})
+        ok("сам завершил — пуша нет", not SENT)
+        r = mama.post(f"/api/items/{t_own['id']}/done", json={"done": False}).json()
+        ok("снятие галочки возвращает в работу", r["status"] == "open" and r["done_by"] is None)
+
+        print("== переназначение и освобождение ==")
+        clear()
+        t_re = mama.post("/api/items", json={"title": "Переназначить", "assigned_to": u_papa["id"]}).json()
+        clear()
+        mama.patch(f"/api/items/{t_re['id']}", json={"assigned_to": u_mama["id"]})
+        ok("назначение на себя — без пуша", not SENT)
+        clear()
+        mama.patch(f"/api/items/{t_re['id']}", json={"assigned_to": None})
+        ok("освобождение -> «Возьмётесь?» всем кроме автора",
+           recipients() == sorted([admin_id, u_papa["id"]])
+           and SENT[0][1]["take"] is True)
+        clear()
+        mama.patch(f"/api/items/{t_re['id']}", json={"title": "Просто правка"})
+        ok("обычная правка без пуша", not SENT)
+
+        print("== права: правит/удаляет любой видящий ==")
+        r = papa.patch(f"/api/items/{it_in_priv['id']}", json={"title": "Папа поправил"})
+        ok("видящий редактирует", r.status_code == 200)
+        ok("удаление видящим", papa.delete(f"/api/items/{it_sel['id']}").status_code == 200)
+        ok("невидящий не редактирует (404)",
+           admin.patch(f"/api/items/{it_priv['id']}", json={"title": "x"}).status_code == 404)
+
+        print("== напоминание: пресеты ==")
+        t0 = mama.post("/api/items", json={"title": "В момент", "due_at": "2027-06-01T12:00:00Z",
+                                           "remind_offset_min": 0}).json()
+        ok("offset 0: remind == due", t0["remind_at"] == t0["due_at"])
+        tn = mama.post("/api/items", json={"title": "Без напоминания", "due_at": "2027-06-01T12:00:00Z",
+                                           "remind_offset_min": None}).json()
+        ok("null: remind_at пуст", tn["remind_at"] is None)
+        tad = mama.post("/api/items", json={"title": "Весь день", "kind": "event",
+                                            "due_at": "2027-06-01T15:30:00Z", "is_all_day": True}).json()
+        ok("весь день -> полночь в TZ семьи (Москва UTC+3)", tad["due_at"] == "2027-05-31T21:00:00Z")
+
+        print("== приёмка 12: подписки и тестовый пуш ==")
+        clear()
+        subs = papa.get("/api/push/subs").json()
+        ok("список устройств", len(subs) == 1 and subs[0]["label"] == "papa · Chrome")
+        r = papa.post("/api/push/test")
+        ok("тестовый пуш отправлен", r.status_code == 200 and r.json()["sent"] == 1)
+        ok("текст тестового пуша", SENT[-1][1]["title"] == "Берусь" and "Тестовое" in SENT[-1][1]["body"])
+        admin.post("/api/users", json={"name": "Кид", "login": "kid", "password": "kid123"})
+        kid = TestClient(app)
+        login(kid, "kid", "kid123")
+        ok("тестовый пуш без подписок -> 400", kid.post("/api/push/test").status_code == 400)
+        ok("vapid key отдаётся", len(admin.get("/api/push/key").json()["public_key"]) > 80)
+        # общее семейное устройство: endpoint папы переподписан мамой
+        sub = {"endpoint": "https://push.example.com/sub-papa",
+               "keys": {"p256dh": "BP" + "a" * 85, "auth": "x" * 22}, "label": "Общий · Chrome"}
+        mama.post("/api/push/subscribe", json=sub)
+        ok("endpoint переехал к маме", len(papa.get("/api/push/subs").json()) == 0
+           and len(mama.get("/api/push/subs").json()) == 2)
+        moved = next(s for s in mama.get("/api/push/subs").json() if s["endpoint"] == sub["endpoint"])
+        ok("удаление подписки", mama.delete(f"/api/push/subs/{moved['id']}").status_code == 200)
+
+        print("== 404/410 -> удаление подписки (юнит) ==")
+        papa.post("/api/push/subscribe", json=sub)
+        with db.db() as con:
+            sub_row = dict(con.execute("SELECT * FROM push_subs WHERE endpoint=?",
+                                       (sub["endpoint"],)).fetchone())
+
+        def raise_410(*a, **kw):
+            resp = requests.Response()
+            resp.status_code = 410
+            raise WebPushException("gone", response=resp)
+
+        with mock.patch.object(push, "webpush", side_effect=raise_410):
+            ORIGINAL_DELIVER(sub_row, {"title": "x"})
+        with db.db() as con:
+            gone = con.execute("SELECT 1 FROM push_subs WHERE id=?", (sub_row["id"],)).fetchone()
+        ok("подписка удалена после 410", gone is None)
+
+        print("== смена пароля ==")
+        r = mama.post("/api/me/password", json={"old_password": "wrong", "new_password": "new123"})
+        ok("неверный старый пароль -> 400", r.status_code == 400)
+        ok("смена своего пароля", mama.post("/api/me/password",
+                                           json={"old_password": "mama123", "new_password": "new123"}).status_code == 200)
+        c5 = TestClient(app)
+        ok("старый пароль больше не входит",
+           c5.post("/api/login", json={"login": "mama", "password": "mama123"}).status_code == 401)
+        login(c5, "mama", "new123")
+        ok("админ сбросил пароль папы",
+           admin.post(f"/api/users/{u_papa['id']}/password", json={"password": "reset123"}).status_code == 200)
+        c6 = TestClient(app)
+        login(c6, "papa", "reset123")
+
+        print("== синк и выход ==")
+        s = papa.get("/api/sync").json()
+        ok("синк содержит все блоки",
+           all(k in s for k in ("me", "users", "lists", "notes", "items", "shopping", "push_subs", "now")))
+        ok("выход очищает cookie", "set-cookie" in papa.post("/api/logout").headers)
+        ok("после выхода 401", papa.get("/api/sync").status_code == 401)
+
+    print(f"\nВСЕ ПРОВЕРКИ ПРОЙДЕНЫ: {PASSED}")
+
+
+if __name__ == "__main__":
+    main()

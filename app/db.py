@@ -1,0 +1,221 @@
+"""Берусь — конфигурация, SQLite (WAL), миграции, начальные данные.
+
+Все даты хранятся в UTC в формате YYYY-MM-DDTHH:MM:SSZ (лексикографически
+сравнимы). Показ — в локальной таймзоне браузера, пуши форматируются в TZ семьи.
+"""
+import logging
+import os
+import secrets
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+log = logging.getLogger("berus")
+
+# ---------------------------------------------------------------- конфигурация
+BASE_URL = os.environ.get("BASE_URL", "http://localhost:8080").rstrip("/")
+TZ = os.environ.get("TZ", "Europe/Moscow")
+PORT = int(os.environ.get("PORT", "8080"))
+DATA_DIR = Path(os.environ.get("DATA_DIR", "./data"))
+ADMIN_LOGIN = os.environ.get("ADMIN_LOGIN", "admin").strip()
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+
+DB_PATH = DATA_DIR / "berus.db"
+
+USER_COLORS = [
+    "#e11d48", "#f59e0b", "#16a34a", "#3b82f6",
+    "#8b5cf6", "#ec4899", "#0d9488", "#f97316",
+]
+
+VISIBILITIES = ("private", "everyone", "selected")
+KINDS = ("task", "event")
+REPEATS = ("none", "daily", "weekly", "monthly")
+LIST_TYPES = ("tasks", "shopping")
+
+
+def family_tz() -> ZoneInfo:
+    return ZoneInfo(TZ)
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(dt: datetime) -> str:
+    """datetime -> каноническая UTC-строка."""
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def now_iso() -> str:
+    return iso(utcnow())
+
+
+def parse_iso(s: str) -> datetime:
+    """Каноническая UTC-строка -> aware datetime (UTC)."""
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def normalize_iso(s: str) -> str:
+    """Произвольный ISO-8601 (с миллисекундами/смещением) -> канонический UTC."""
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return iso(dt)
+
+
+# ------------------------------------------------------------------ соединение
+def connect() -> sqlite3.Connection:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB_PATH, timeout=30)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys=ON")
+    con.execute("PRAGMA busy_timeout=5000")
+    return con
+
+
+@contextmanager
+def db():
+    con = connect()
+    try:
+        yield con
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+# -------------------------------------------------------------------- миграции
+MIGRATIONS: list[tuple[int, str]] = [
+    (1, """
+    CREATE TABLE users(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        login TEXT NOT NULL UNIQUE,
+        pass_hash TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT '#3b82f6',
+        is_admin INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE push_subs(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL UNIQUE,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        label TEXT,
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE lists(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        type TEXT NOT NULL CHECK(type IN ('tasks','shopping')),
+        visibility TEXT NOT NULL DEFAULT 'everyone'
+            CHECK(visibility IN ('private','everyone','selected')),
+        shared_with TEXT NOT NULL DEFAULT '[]',
+        created_by INTEGER NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE items(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL DEFAULT 'task' CHECK(kind IN ('task','event')),
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        assigned_to INTEGER REFERENCES users(id),
+        visibility TEXT NOT NULL DEFAULT 'everyone'
+            CHECK(visibility IN ('private','everyone','selected')),
+        shared_with TEXT NOT NULL DEFAULT '[]',
+        due_at TEXT,
+        is_all_day INTEGER NOT NULL DEFAULT 0,
+        remind_at TEXT,
+        remind_offset_min INTEGER,
+        repeat TEXT NOT NULL DEFAULT 'none'
+            CHECK(repeat IN ('none','daily','weekly','monthly')),
+        repeat_weekdays TEXT NOT NULL DEFAULT '[]',
+        -- якорь для monthly: исходное число месяца (31-е не «сползает» на 28-е)
+        repeat_anchor_day INTEGER,
+        status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','done')),
+        created_by INTEGER NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        done_by INTEGER REFERENCES users(id),
+        done_at TEXT,
+        last_reminded_at TEXT
+    );
+    CREATE INDEX idx_items_due ON items(due_at);
+    CREATE INDEX idx_items_remind ON items(remind_at);
+    CREATE TABLE notes(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL DEFAULT '',
+        body TEXT NOT NULL DEFAULT '',
+        visibility TEXT NOT NULL DEFAULT 'everyone'
+            CHECK(visibility IN ('private','everyone','selected')),
+        shared_with TEXT NOT NULL DEFAULT '[]',
+        pinned INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        -- created_by добавлен к спеке: can_view требует владельца («создатель
+        -- всегда видит своё»), updated_by при коллаборативной правке меняется.
+        created_by INTEGER NOT NULL REFERENCES users(id),
+        updated_by INTEGER REFERENCES users(id),
+        updated_at TEXT NOT NULL
+    );
+    """),
+]
+
+
+def init_db() -> None:
+    with db() as con:
+        con.execute("PRAGMA journal_mode=WAL")
+        version = con.execute("PRAGMA user_version").fetchone()[0]
+        for ver, sql in MIGRATIONS:
+            if version < ver:
+                con.executescript(sql)
+                con.execute(f"PRAGMA user_version={ver}")
+                log.info("Миграция БД применена: v%s", ver)
+
+
+def seed() -> None:
+    """Первый запуск: админ из ADMIN_LOGIN/ADMIN_PASSWORD + списки по умолчанию."""
+    from app import auth  # локальный импорт против циклической зависимости
+
+    with db() as con:
+        if con.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]:
+            return
+        password = ADMIN_PASSWORD or secrets.token_urlsafe(9)
+        cur = con.execute(
+            "INSERT INTO users(name, login, pass_hash, color, is_admin, created_at)"
+            " VALUES(?,?,?,?,1,?)",
+            ("Админ", ADMIN_LOGIN, auth.hash_password(password), USER_COLORS[3], now_iso()),
+        )
+        admin_id = cur.lastrowid
+        if not ADMIN_PASSWORD:
+            log.warning(
+                "ADMIN_PASSWORD не задан. Сгенерирован пароль для «%s»: %s "
+                "(смените его в настройках)", ADMIN_LOGIN, password,
+            )
+        con.execute(
+            "INSERT INTO lists(title, type, visibility, shared_with, created_by, created_at)"
+            " VALUES('Общие дела','tasks','everyone','[]',?,?)",
+            (admin_id, now_iso()),
+        )
+        con.execute(
+            "INSERT INTO lists(title, type, visibility, shared_with, created_by, created_at)"
+            " VALUES('Покупки','shopping','everyone','[]',?,?)",
+            (admin_id, now_iso()),
+        )
+        log.info("Создан администратор «%s» и списки по умолчанию", ADMIN_LOGIN)
+
+
+def all_users(con: sqlite3.Connection) -> list[dict]:
+    return [dict(r) for r in con.execute("SELECT * FROM users ORDER BY id")]
+
+
+def public_user(u: dict, with_login: bool = False) -> dict:
+    out = {"id": u["id"], "name": u["name"], "color": u["color"],
+           "is_admin": bool(u["is_admin"])}
+    if with_login:
+        out["login"] = u["login"]
+    return out
