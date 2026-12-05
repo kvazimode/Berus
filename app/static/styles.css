@@ -257,6 +257,13 @@ input:-webkit-autofill, textarea:-webkit-autofill, select:-webkit-autofill {
 /* ---------------------------------------------------------------- главная */
 /* заголовок блока + ссылка «все →» справа (по образцу .notes-head) */
 .block-head { display: flex; align-items: center; justify-content: space-between; }
+/* ссылка «все →» и счётчик записей — рядом друг с другом справа */
+.block-head-right { display: inline-flex; align-items: center; gap: 6px; }
+/* блоки Главной: расстояние между блоками даёт только gap */
+.home-blocks { display: flex; flex-direction: column; gap: 28px; }
+.home-block .block-head { margin-top: 0; }
+.home-block .section-title { margin-top: 0; }
+.home-block .notes-block { margin-bottom: 0; }
 
 /* ------------------------------------------------------------------ лента */
 .section-title {

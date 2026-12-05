@@ -31,7 +31,7 @@ USER_COLORS = [
 
 VISIBILITIES = ("private", "everyone", "selected")
 KINDS = ("task", "event")
-REPEATS = ("none", "daily", "weekly", "monthly")
+REPEATS = ("none", "daily", "weekly", "monthly", "interval")
 LIST_TYPES = ("tasks", "shopping")
 
 
@@ -169,7 +169,64 @@ MIGRATIONS: list[tuple[int, str]] = [
     ALTER TABLE users ADD COLUMN assignable INTEGER NOT NULL DEFAULT 1;
     UPDATE users SET assignable=0 WHERE id=(SELECT MIN(id) FROM users);
     """),
+    (3, """
+    -- v0.4: семантика типов (задача = только дата) + интервал повторения.
+    -- Новый столбец repeat_interval_days аддитивный; CHECK(repeat) через ALTER
+    -- не расширяется, поэтому items пересобирается с сохранением всех строк и id.
+    CREATE TABLE items_v04(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL DEFAULT 'task' CHECK(kind IN ('task','event')),
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        assigned_to INTEGER REFERENCES users(id),
+        visibility TEXT NOT NULL DEFAULT 'everyone'
+            CHECK(visibility IN ('private','everyone','selected')),
+        shared_with TEXT NOT NULL DEFAULT '[]',
+        due_at TEXT,
+        is_all_day INTEGER NOT NULL DEFAULT 0,
+        remind_at TEXT,
+        remind_offset_min INTEGER,
+        repeat TEXT NOT NULL DEFAULT 'none'
+            CHECK(repeat IN ('none','daily','weekly','monthly','interval')),
+        repeat_weekdays TEXT NOT NULL DEFAULT '[]',
+        -- якорь для monthly: исходное число месяца (31-е не «сползает» на 28-е)
+        repeat_anchor_day INTEGER,
+        -- интервал повторения в днях (repeat='interval'); у прочих повторов NULL
+        repeat_interval_days INTEGER,
+        status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','done')),
+        created_by INTEGER NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        done_by INTEGER REFERENCES users(id),
+        done_at TEXT,
+        last_reminded_at TEXT
+    );
+    INSERT INTO items_v04 SELECT id, list_id, kind, title, description, assigned_to,
+        visibility, shared_with, due_at, is_all_day, remind_at, remind_offset_min,
+        repeat, repeat_weekdays, repeat_anchor_day, NULL, status, created_by,
+        created_at, done_by, done_at, last_reminded_at FROM items;
+    DROP TABLE items;
+    ALTER TABLE items_v04 RENAME TO items;
+    CREATE INDEX idx_items_due ON items(due_at);
+    CREATE INDEX idx_items_remind ON items(remind_at);
+    """),
 ]
+
+
+def _migrate_v04_tasks(con) -> None:
+    """v0.4: задача — только день. due_at -> полночь того же дня в TZ семьи,
+    напоминания убираются. События не трогаем. Идемпотентно: повторный прогон
+    даёт тот же результат (полночь уже нормализованного дня — она же)."""
+    tz = family_tz()
+    rows = con.execute("SELECT id, due_at FROM items WHERE kind='task'").fetchall()
+    for r in rows:
+        due = None
+        if r["due_at"]:
+            local = parse_iso(r["due_at"]).astimezone(tz)
+            due = iso(local.replace(hour=0, minute=0, second=0, microsecond=0))
+        con.execute(
+            "UPDATE items SET is_all_day=1, remind_offset_min=NULL, remind_at=NULL,"
+            " due_at=? WHERE id=?", (due, r["id"]))
 
 
 def init_db() -> None:
@@ -179,6 +236,8 @@ def init_db() -> None:
         for ver, sql in MIGRATIONS:
             if version < ver:
                 con.executescript(sql)
+                if ver == 3:
+                    _migrate_v04_tasks(con)
                 con.execute(f"PRAGMA user_version={ver}")
                 log.info("Миграция БД применена: v%s", ver)
 

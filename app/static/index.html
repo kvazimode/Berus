@@ -96,88 +96,105 @@
 
       <!-- ============================ ГЛАВНАЯ ============================ -->
       <section x-show="tab === 'home'">
-        <div class="notes-block">
-          <div class="notes-head">
-            <span class="section-title">Записки</span>
-            <button class="btn small ghost" @click="openNote()">＋ записка</button>
+        <div class="home-blocks">
+
+          <div class="home-block">
+            <div class="notes-block">
+              <div class="notes-head">
+                <span class="section-title">Записки</span>
+                <button class="btn small ghost" @click="openNote()">＋ записка</button>
+              </div>
+              <div class="notes-cards" x-show="notes.length">
+                <template x-for="n in shownNotes" :key="n.id">
+                  <div class="note-card" :class="{pinned: n.pinned}" @click="openNote(n)">
+                    <div class="note-title">
+                      <span x-show="n.pinned">📌</span>
+                      <span x-text="n.title || 'Записка'"></span>
+                    </div>
+                    <div class="note-body selectable" x-text="n.body"></div>
+                  </div>
+                </template>
+              </div>
+            </div>
           </div>
-          <div class="notes-cards" x-show="notes.length">
-            <template x-for="n in shownNotes" :key="n.id">
-              <div class="note-card" :class="{pinned: n.pinned}" @click="openNote(n)">
-                <div class="note-title">
-                  <span x-show="n.pinned">📌</span>
-                  <span x-text="n.title || 'Записка'"></span>
+
+          <div class="home-block">
+            <div class="block-head">
+              <span class="section-title">Дела</span>
+              <span class="block-head-right">
+                <button class="linkbtn" @click="goTab('tasks')">все →</button>
+                <span class="badge" x-show="homeTasksTotal" x-text="homeTasksTotal"></span>
+              </span>
+            </div>
+            <template x-for="it in homeTasks" :key="it.id">
+              <div class="item-row" @click="openItem(it)">
+                <input type="checkbox" class="check" :checked="it.status === 'done'"
+                       @click.stop="toggleDone(it)" :aria-label="'Выполнить: ' + it.title">
+                <div class="item-main">
+                  <div class="item-title" x-text="it.title"></div>
+                  <div class="item-meta">
+                    <span x-show="it.due_at" x-text="fmtDue(it)"></span>
+                    <span class="repeat-mark" x-show="it.repeat !== 'none'" title="Повторяется">↻</span>
+                    <span x-show="it.visibility !== 'everyone'" title="Ограниченная видимость">🔒</span>
+                    <span class="assignee" x-show="it.assigned_to">
+                      <span class="dot" :style="`background:${it.assigned_to_color || '#9ca3af'}`"></span>
+                      <span x-text="it.assigned_to_name"></span>
+                    </span>
+                    <span class="assignee none" x-show="!it.assigned_to">без исполнителя</span>
+                  </div>
                 </div>
-                <div class="note-body selectable" x-text="n.body"></div>
               </div>
             </template>
+            <div class="empty" x-show="!homeTasks.length">Нет открытых дел</div>
           </div>
-          <button class="linkbtn" x-show="notes.length > HOME_LIMITS.notes && !notesExpanded"
-                  @click="notesExpanded = true" x-text="'ещё ' + (notes.length - HOME_LIMITS.notes)"></button>
-          <button class="linkbtn" x-show="notesExpanded && notes.length > HOME_LIMITS.notes"
-                  @click="notesExpanded = false">свернуть</button>
-        </div>
 
-        <div class="block-head">
-          <span class="section-title">Дела</span>
-          <button class="linkbtn" @click="goTab('tasks')">все →</button>
-        </div>
-        <template x-for="it in homeTasks" :key="it.id">
-          <div class="item-row" @click="openItem(it)">
-            <input type="checkbox" class="check" :checked="it.status === 'done'"
-                   @click.stop="toggleDone(it)" :aria-label="'Выполнить: ' + it.title">
-            <div class="item-main">
-              <div class="item-title" x-text="it.title"></div>
-              <div class="item-meta">
-                <span x-show="it.due_at" x-text="fmtDue(it)"></span>
-                <span class="repeat-mark" x-show="it.repeat !== 'none'" title="Повторяется">↻</span>
-                <span x-show="it.visibility !== 'everyone'" title="Ограниченная видимость">🔒</span>
-                <span class="assignee" x-show="it.assigned_to">
-                  <span class="dot" :style="`background:${it.assigned_to_color || '#9ca3af'}`"></span>
-                  <span x-text="it.assigned_to_name"></span>
-                </span>
-                <span class="assignee none" x-show="!it.assigned_to">без исполнителя</span>
-              </div>
+          <div class="home-block">
+            <div class="block-head">
+              <span class="section-title">События</span>
+              <span class="block-head-right">
+                <button class="linkbtn" @click="goTab('calendar')">все →</button>
+                <span class="badge" x-show="homeEventsTotal" x-text="homeEventsTotal"></span>
+              </span>
             </div>
+            <template x-for="it in homeEvents" :key="it.id">
+              <div class="item-row" @click="openItem(it)">
+                <span class="event-mark">📅</span>
+                <div class="item-main">
+                  <div class="item-title" x-text="it.title"></div>
+                  <div class="item-meta">
+                    <span x-text="fmtDue(it)"></span>
+                    <span class="repeat-mark" x-show="it.repeat !== 'none'" title="Повторяется">↻</span>
+                    <span x-show="it.visibility !== 'everyone'" title="Ограниченная видимость">🔒</span>
+                  </div>
+                </div>
+              </div>
+            </template>
+            <div class="empty" x-show="!homeEvents.length">Нет предстоящих событий</div>
           </div>
-        </template>
-        <div class="empty" x-show="!homeTasks.length">Нет открытых дел</div>
 
-        <div class="block-head">
-          <span class="section-title">События</span>
-          <button class="linkbtn" @click="goTab('calendar')">все →</button>
-        </div>
-        <template x-for="it in homeEvents" :key="it.id">
-          <div class="item-row" @click="openItem(it)">
-            <span class="event-mark">📅</span>
-            <div class="item-main">
-              <div class="item-title" x-text="it.title"></div>
-              <div class="item-meta">
-                <span x-text="fmtDue(it)"></span>
-                <span class="repeat-mark" x-show="it.repeat !== 'none'" title="Повторяется">↻</span>
-                <span x-show="it.visibility !== 'everyone'" title="Ограниченная видимость">🔒</span>
-              </div>
+          <div class="home-block">
+            <div class="block-head">
+              <span class="section-title">Списки</span>
+              <span class="block-head-right">
+                <button class="linkbtn" @click="goTab('shopping')">все →</button>
+                <span class="badge" x-show="homeListsTotal" x-text="homeListsTotal"></span>
+              </span>
             </div>
+            <template x-for="l in homeLists" :key="l.id">
+              <div class="item-row" @click="shopListId = l.id; goTab('shopping')">
+                <div class="item-main">
+                  <div class="item-title">
+                    <span x-text="l.title"></span>
+                    <span x-show="l.visibility !== 'everyone'" title="Ограниченная видимость">🔒</span>
+                  </div>
+                </div>
+                <span class="badge" x-text="shopOpenCount(l.id)"></span>
+              </div>
+            </template>
+            <div class="empty" x-show="!homeLists.length">Нет списков</div>
           </div>
-        </template>
-        <div class="empty" x-show="!homeEvents.length">Нет предстоящих событий</div>
 
-        <div class="block-head">
-          <span class="section-title">Списки</span>
-          <button class="linkbtn" @click="goTab('shopping')">все →</button>
         </div>
-        <template x-for="l in homeLists" :key="l.id">
-          <div class="item-row" @click="shopListId = l.id; goTab('shopping')">
-            <div class="item-main">
-              <div class="item-title">
-                <span x-text="l.title"></span>
-                <span x-show="l.visibility !== 'everyone'" title="Ограниченная видимость">🔒</span>
-              </div>
-            </div>
-            <span class="badge" x-text="shopOpenCount(l.id)"></span>
-          </div>
-        </template>
-        <div class="empty" x-show="!homeLists.length">Нет списков</div>
       </section>
 
       <!-- ============================ ДЕЛА ============================ -->
@@ -385,8 +402,8 @@
           <form autocomplete="off" @submit.prevent x-show="sheet.mode === 'edit'">
             <div class="sheet-head">
               <div class="type-toggle">
-                <button type="button" :class="{active: sheet.kind === 'task'}" @click="sheet.kind = 'task'" :disabled="!sheetCanEdit">Задача</button>
-                <button type="button" :class="{active: sheet.kind === 'event'}" @click="sheet.kind = 'event'" :disabled="!sheetCanEdit">Событие</button>
+                <button type="button" :class="{active: sheet.kind === 'task'}" @click="setFormKind(sheet, 'task')" :disabled="!sheetCanEdit">Задача</button>
+                <button type="button" :class="{active: sheet.kind === 'event'}" @click="setFormKind(sheet, 'event')" :disabled="!sheetCanEdit">Событие</button>
               </div>
               <button type="button" class="iconbtn" @click="closeOverlay()" aria-label="Закрыть">✕</button>
             </div>
@@ -430,27 +447,29 @@
               </template>
             </select>
 
-            <div class="field-label">Дата и время</div>
+            <div class="field-label" x-text="sheet.kind === 'event' ? 'Дата и время' : 'Дата'"></div>
             <div class="row">
               <input type="date" x-model="sheet.due_date" lang="ru" :disabled="!sheetCanEdit">
-              <input type="time" x-model="sheet.due_time" :disabled="!sheetCanEdit || sheet.is_all_day || !sheet.due_date">
+              <input type="time" x-show="sheet.kind === 'event'" x-model="sheet.due_time" :disabled="!sheetCanEdit || sheet.is_all_day || !sheet.due_date">
             </div>
-            <label class="checkline"><input type="checkbox" x-model="sheet.is_all_day" :disabled="!sheetCanEdit"> Весь день</label>
+            <label class="checkline" x-show="sheet.kind === 'event'"><input type="checkbox" x-model="sheet.is_all_day" :disabled="!sheetCanEdit"> Весь день</label>
             <button type="button" class="linkbtn" x-show="sheet.due_date" :disabled="!sheetCanEdit"
                     @click="sheet.due_date = ''; sheet.due_time = ''">Убрать дату</button>
 
-            <div class="field-label">Напоминание</div>
-            <select x-model="sheet.remind" :disabled="!sheetCanEdit || !sheet.due_date">
-              <option value="none">Без напоминания</option>
-              <option value="0">В момент</option>
-              <option value="15">За 15 минут</option>
-              <option value="60">За 1 час</option>
-              <option value="1440">За 1 день</option>
-              <option value="custom">Своё…</option>
-            </select>
-            <div class="row" x-show="sheet.remind === 'custom' && sheet.due_date">
-              <input type="number" min="0" x-model.number="sheet.remind_custom_min" :disabled="!sheetCanEdit">
-              <span class="muted">минут до срока</span>
+            <div x-show="sheet.kind === 'event'">
+              <div class="field-label">Напоминание</div>
+              <select x-model="sheet.remind" :disabled="!sheetCanEdit || !sheet.due_date">
+                <option value="none">Без напоминания</option>
+                <option value="0">В момент</option>
+                <option value="15">За 15 минут</option>
+                <option value="60">За 1 час</option>
+                <option value="1440">За 1 день</option>
+                <option value="custom">Своё…</option>
+              </select>
+              <div class="row" x-show="sheet.remind === 'custom' && sheet.due_date">
+                <input type="number" min="0" x-model.number="sheet.remind_custom_min" :disabled="!sheetCanEdit">
+                <span class="muted">минут до срока</span>
+              </div>
             </div>
 
             <div class="field-label">Повтор</div>
@@ -459,12 +478,20 @@
               <option value="daily">Ежедневно</option>
               <option value="weekly">Еженедельно</option>
               <option value="monthly">Ежемесячно</option>
+              <option value="interval">Свой интервал…</option>
             </select>
             <div class="chips-row" x-show="sheet.repeat === 'weekly'">
               <template x-for="(wd, i) in weekdayNames" :key="i">
                 <button type="button" class="chip" :class="{active: sheet.repeat_weekdays.includes(i)}"
                         @click="toggleWeekday(sheet, i)" :disabled="!sheetCanEdit" x-text="wd"></button>
               </template>
+            </div>
+            <div class="row" x-show="sheet.repeat === 'interval'">
+              <input type="number" min="1" x-model.number="sheet.repeat_interval_days" :disabled="!sheetCanEdit">
+              <select x-model="sheet.repeat_unit" :disabled="!sheetCanEdit">
+                <option value="days">дней</option>
+                <option value="weeks">недель</option>
+              </select>
             </div>
 
             <div class="done-info" x-show="sheet.done_by_name"
@@ -498,8 +525,8 @@
         <form autocomplete="off" @submit.prevent>
           <div class="sheet-head">
             <div class="type-toggle">
-              <button type="button" :class="{active: quick.kind === 'task'}" @click="quick.kind = 'task'">Задача</button>
-              <button type="button" :class="{active: quick.kind === 'event'}" @click="quick.kind = 'event'">Событие</button>
+              <button type="button" :class="{active: quick.kind === 'task'}" @click="setFormKind(quick, 'task')">Задача</button>
+              <button type="button" :class="{active: quick.kind === 'event'}" @click="setFormKind(quick, 'event')">Событие</button>
             </div>
             <button type="button" class="iconbtn" @click="closeOverlay()" aria-label="Закрыть">✕</button>
           </div>
@@ -523,25 +550,27 @@
             </template>
           </div>
 
-          <div class="field-label">Дата и время</div>
+          <div class="field-label" x-text="quick.kind === 'event' ? 'Дата и время' : 'Дата'"></div>
           <div class="row">
             <input type="date" x-model="quick.due_date" lang="ru">
-            <input type="time" x-model="quick.due_time" :disabled="quick.is_all_day || !quick.due_date">
+            <input type="time" x-show="quick.kind === 'event'" x-model="quick.due_time" :disabled="quick.is_all_day || !quick.due_date">
           </div>
-          <label class="checkline"><input type="checkbox" x-model="quick.is_all_day"> Весь день</label>
+          <label class="checkline" x-show="quick.kind === 'event'"><input type="checkbox" x-model="quick.is_all_day"> Весь день</label>
 
-          <div class="field-label">Напоминание</div>
-          <select x-model="quick.remind" :disabled="!quick.due_date">
-            <option value="none">Без напоминания</option>
-            <option value="0">В момент</option>
-            <option value="15">За 15 минут</option>
-            <option value="60">За 1 час</option>
-            <option value="1440">За 1 день</option>
-            <option value="custom">Своё…</option>
-          </select>
-          <div class="row" x-show="quick.remind === 'custom' && quick.due_date">
-            <input type="number" min="0" x-model.number="quick.remind_custom_min">
-            <span class="muted">минут до срока</span>
+          <div x-show="quick.kind === 'event'">
+            <div class="field-label">Напоминание</div>
+            <select x-model="quick.remind" :disabled="!quick.due_date">
+              <option value="none">Без напоминания</option>
+              <option value="0">В момент</option>
+              <option value="15">За 15 минут</option>
+              <option value="60">За 1 час</option>
+              <option value="1440">За 1 день</option>
+              <option value="custom">Своё…</option>
+            </select>
+            <div class="row" x-show="quick.remind === 'custom' && quick.due_date">
+              <input type="number" min="0" x-model.number="quick.remind_custom_min">
+              <span class="muted">минут до срока</span>
+            </div>
           </div>
 
           <div class="field-label">Видимость</div>

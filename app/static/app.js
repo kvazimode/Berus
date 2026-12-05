@@ -6,8 +6,8 @@
 const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 const MONTHS_FULL = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
-// лимиты блоков стартового экрана «Главная»
-const HOME_LIMITS = { notes: 3, tasks: 5, events: 3, lists: 4 };
+// лимиты блоков стартового экрана «Главная» (счётчики показывают полное число)
+const HOME_LIMITS = { tasks: 3, events: 3, lists: 3 };
 // версия сборки: бэкенд подставляет BUILD_STRING при отдаче файла
 // (env BUILD либо mtime шелла); то же значение уходит в /api/config
 const BUILD = 'BUILD_STRING';
@@ -29,7 +29,6 @@ function app() {
     tz: '',
     tab: 'home',
     personFilter: 'all',
-    notesExpanded: false,
     calCursor: new Date(),
     selectedDay: null,
     shopListId: null,
@@ -404,7 +403,7 @@ function app() {
     get taskLists() { return this.lists.filter(l => l.type === 'tasks'); },
     get shopLists() { return this.lists.filter(l => l.type === 'shopping'); },
     get activeShopList() { return this.shopLists.find(l => l.id === this.shopListId) || null; },
-    get shownNotes() { return this.notesExpanded ? this.notes : this.notes.slice(0, HOME_LIMITS.notes); },
+    get shownNotes() { return this.notes; },  // на Главной видны все записки
     get assignableUsers() { return this.users.filter(u => u.assignable); },
     get sheetAssigneeOptions() {
       const base = this.assignableUsers;
@@ -436,8 +435,10 @@ function app() {
         if (it.kind !== 'task' || it.status !== 'open' || !this.personMatch(it)) continue;
         if (!it.due_at) { nodate.push(it); continue; }
         const d = new Date(it.due_at);
-        if (d < now) overdue.push(it);
-        else if (localDateStr(d) === today) todayItems.push(it);
+        const ds = localDateStr(d);
+        // v0.4: задача — только день; «весь день» просрочен, лишь когда день прошёл
+        if (it.is_all_day ? ds < today : d < now) overdue.push(it);
+        else if (ds === today) todayItems.push(it);
         else later.push(it);
       }
       const cmp = (a, b) => (a.due_at || '').localeCompare(b.due_at || '') || a.id - b.id;
@@ -455,23 +456,26 @@ function app() {
 
     // ---------------------------------------------------------------- главная
     // открытые дела: сначала со сроком (по возрастанию), затем без срока
-    get homeTasks() {
+    get homeTasksAll() {
       return this.items
         .filter(it => it.kind === 'task' && it.status === 'open')
         .sort((a, b) => (a.due_at ? 0 : 1) - (b.due_at ? 0 : 1)
-          || String(a.due_at || '').localeCompare(String(b.due_at || '')) || a.id - b.id)
-        .slice(0, HOME_LIMITS.tasks);
+          || String(a.due_at || '').localeCompare(String(b.due_at || '')) || a.id - b.id);
     },
+    get homeTasks() { return this.homeTasksAll.slice(0, HOME_LIMITS.tasks); },
+    get homeTasksTotal() { return this.homeTasksAll.length; },
     // предстоящие события: весь день — по дате, точные — по моменту времени
-    get homeEvents() {
+    get homeEventsAll() {
       return this.items
         .filter(it => it.kind === 'event' && it.due_at && (
           it.is_all_day ? localDateStr(new Date(it.due_at)) >= localDateStr(this.now)
                         : new Date(it.due_at) >= this.now))
-        .sort((a, b) => String(a.due_at).localeCompare(String(b.due_at)) || a.id - b.id)
-        .slice(0, HOME_LIMITS.events);
+        .sort((a, b) => String(a.due_at).localeCompare(String(b.due_at)) || a.id - b.id);
     },
+    get homeEvents() { return this.homeEventsAll.slice(0, HOME_LIMITS.events); },
+    get homeEventsTotal() { return this.homeEventsAll.length; },
     get homeLists() { return this.shopLists.slice(0, HOME_LIMITS.lists); },
+    get homeListsTotal() { return this.shopLists.length; },
     shopOpenCount(listId) {
       return this.shopping.filter(it => it.list_id === listId && it.status !== 'done').length;
     },
@@ -599,6 +603,9 @@ function app() {
       const due = it.due_at ? new Date(it.due_at) : null;
       const offset = it.remind_offset_min;
       const presets = ['0', '15', '60', '1440'];
+      // interval раскладываем на число + единицу: кратные 7 дням — недели
+      const ivDays = it.repeat_interval_days || 0;
+      const ivWeeks = it.repeat === 'interval' && ivDays > 0 && ivDays % 7 === 0;
       return {
         mode: 'view',  // v0.3: карточка открывается просмотром, правка — по кнопке
         id: it.id, kind: it.kind, title: it.title, description: it.description || '',
@@ -608,12 +615,15 @@ function app() {
         shared_with: [...(it.shared_with || [])], list_id: it.list_id,
         created_by: it.created_by, list_type: it.list_type,
         due_date: due ? localDateStr(due) : '',
-        due_time: due ? `${pad(due.getHours())}:${pad(due.getMinutes())}` : '',
+        // v0.4: у задачи времени нет — поле пустое (при смене типа станет 09:00)
+        due_time: due && it.kind !== 'task' ? `${pad(due.getHours())}:${pad(due.getMinutes())}` : '',
         is_all_day: !!it.is_all_day,
         remind: (offset === null || offset === undefined) ? 'none'
           : (presets.includes(String(offset)) ? String(offset) : 'custom'),
         remind_custom_min: offset ?? 60,
         repeat: it.repeat, repeat_weekdays: [...(it.repeat_weekdays || [])],
+        repeat_interval_days: it.repeat === 'interval' ? (ivWeeks ? ivDays / 7 : (ivDays || 1)) : 1,
+        repeat_unit: ivWeeks ? 'weeks' : 'days',
         status: it.status, done_by_name: it.done_by_name, done_at: it.done_at,
         busy: false,
       };
@@ -625,13 +635,28 @@ function app() {
 
     composeDue(form) {
       if (!form.due_date) return null;
-      const time = form.is_all_day ? '00:00' : (form.due_time || '00:00');
+      // v0.4: у задачи времени нет — всегда полночь локального дня
+      const time = (form.kind === 'task' || form.is_all_day) ? '00:00' : (form.due_time || '00:00');
       return new Date(`${form.due_date}T${time}:00`).toISOString();
     },
     remindOffset(form) {
-      if (!form.due_date || form.remind === 'none') return null;
+      if (form.kind === 'task' || !form.due_date || form.remind === 'none') return null;
       if (form.remind === 'custom') return Number(form.remind_custom_min) || 0;
       return Number(form.remind);
+    },
+    // переключение задача↔событие в шторке/quick: поля и значения по семантике типа
+    setFormKind(form, kind) {
+      if (form.kind === kind) return;
+      form.kind = kind;
+      if (kind === 'task') {
+        form.is_all_day = true;
+        form.due_time = '';
+        form.remind = 'none';
+      } else {
+        form.is_all_day = false;
+        if (!form.due_time) form.due_time = '09:00';
+        form.remind = '60';
+      }
     },
     toggleShared(form, uid) {
       const i = form.shared_with.indexOf(uid);
@@ -653,6 +678,9 @@ function app() {
           list_id: s.list_id, due_at: this.composeDue(s), is_all_day: s.is_all_day,
           remind_offset_min: this.remindOffset(s), repeat: s.repeat,
           repeat_weekdays: s.repeat_weekdays,
+          repeat_interval_days: s.repeat === 'interval'
+            ? (Number(s.repeat_interval_days) || 0) * (s.repeat_unit === 'weeks' ? 7 : 1)
+            : null,
         });
         await this.sync();
         if (this.sheet) {  // карточку могли закрыть во время сохранения
@@ -735,14 +763,16 @@ function app() {
     openQuickAdd(dateStr, kind = 'task') {
       const assigned = (this.me && this.me.assignable) ? this.me.id : null;
       const mine = assigned !== null && assigned === this.me.id;
+      const isTask = kind === 'task';
       this.quick = {
         title: '', kind, description: '', showDesc: false,
         assigned_to: assigned,
         visibility: mine ? 'private' : 'everyone',  // на себя — «Только мне»
         shared_with: [],
         list_id: this.taskLists.length ? this.taskLists[0].id : null,
-        due_date: dateStr || '', due_time: dateStr ? '09:00' : '',
-        is_all_day: false, remind: '60', remind_custom_min: 60, busy: false,
+        // v0.4: у задачи нет времени и напоминания; у события — 09:00 и «за 1 час»
+        due_date: dateStr || '', due_time: !isTask && dateStr ? '09:00' : '',
+        is_all_day: isTask, remind: isTask ? 'none' : '60', remind_custom_min: 60, busy: false,
       };
       Nav.open('quick', this.quick);
     },

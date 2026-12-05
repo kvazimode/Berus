@@ -44,7 +44,8 @@ def remind_at_for(due_iso: str | None, offset_min: int | None) -> str | None:
 
 
 def next_date(local: datetime, repeat: str, weekdays: list[int],
-              anchor_day: int | None = None) -> datetime:
+              anchor_day: int | None = None,
+              interval_days: int | None = None) -> datetime:
     """Следующее вхождение строго после local (настенное время сохраняется)."""
     if repeat == "daily":
         return local + timedelta(days=1)
@@ -61,21 +62,25 @@ def next_date(local: datetime, repeat: str, weekdays: list[int],
             month, year = 1, year + 1
         day = min(anchor_day or local.day, calendar.monthrange(year, month)[1])
         return local.replace(year=year, month=month, day=day)
+    if repeat == "interval":
+        # +N дней настенного времени в TZ семьи — тот же DST-safe приём, что daily
+        return local + timedelta(days=max(1, int(interval_days or 1)))
     return local + timedelta(days=1)
 
 
 def advance_due(due_iso: str, repeat: str, weekdays: list[int],
-                anchor_day: int | None = None, after_iso: str | None = None) -> str:
+                anchor_day: int | None = None, after_iso: str | None = None,
+                interval_days: int | None = None) -> str:
     """Следующая дата после due_at; если задан after_iso — перешагиваем и его
     (догоняем пропущенные вхождения после простоя сервера)."""
     tz = db.family_tz()
     local = db.parse_iso(due_iso).astimezone(tz)
-    nxt = next_date(local, repeat, weekdays, anchor_day)
+    nxt = next_date(local, repeat, weekdays, anchor_day, interval_days)
     if after_iso:
         after_local = db.parse_iso(after_iso).astimezone(tz)
         guard = 0
         while nxt <= after_local and guard < 2000:
-            nxt = next_date(nxt, repeat, weekdays, anchor_day)
+            nxt = next_date(nxt, repeat, weekdays, anchor_day, interval_days)
             guard += 1
     return db.iso(nxt)
 
@@ -113,7 +118,8 @@ def tick() -> None:
             item = dict(row)
             weekdays = json.loads(item["repeat_weekdays"] or "[]")
             new_due = advance_due(item["due_at"], item["repeat"], weekdays,
-                                  item["repeat_anchor_day"], after_iso=now)
+                                  item["repeat_anchor_day"], after_iso=now,
+                                  interval_days=item["repeat_interval_days"])
             new_remind = remind_at_for(new_due, item["remind_offset_min"])
             con.execute(
                 "UPDATE items SET due_at=?, remind_at=?, last_reminded_at=NULL WHERE id=?",

@@ -83,6 +83,15 @@ def normalize_due(due_iso: str | None, is_all_day: bool) -> str | None:
     return value
 
 
+def check_interval(repeat: str, days: int | None) -> int | None:
+    """v0.4: interval требует целое число дней >= 1; у прочих повторов NULL."""
+    if repeat == "interval":
+        if days is None or int(days) < 1:
+            raise HTTPException(400, "Интервал повторения — целое число дней (минимум 1)")
+        return int(days)
+    return None
+
+
 def get_list_or_404(con, list_id: int, user: dict) -> dict:
     row = con.execute("SELECT * FROM lists WHERE id=?", (list_id,)).fetchone()
     if row is None or not acl.can_view(user, dict(row)):
@@ -181,6 +190,7 @@ class ItemIn(BaseModel):
     remind_offset_min: int | None = 60  # по умолчанию «за 1 час»; null = без напоминания
     repeat: str = "none"
     repeat_weekdays: list[int] = []
+    repeat_interval_days: int | None = None
 
 
 class ItemPatch(BaseModel):
@@ -196,6 +206,7 @@ class ItemPatch(BaseModel):
     remind_offset_min: int | None = None
     repeat: str | None = None
     repeat_weekdays: list[int] | None = None
+    repeat_interval_days: int | None = None
 
 
 class DoneIn(BaseModel):
@@ -471,10 +482,12 @@ def create_item(body: ItemIn, bg: BackgroundTasks,
             # пункты покупок: только название/описание, видимость наследуется
             kind, assigned, visibility, shared = "task", None, "everyone", "[]"
             due, is_all_day, offset, repeat, weekdays, anchor = None, False, None, "none", "[]", None
+            interval_days = None
         else:
             kind = check_enum(body.kind, db.KINDS, "kind")
             visibility = check_enum(body.visibility, db.VISIBILITIES, "visibility")
             repeat = check_enum(body.repeat, db.REPEATS, "repeat")
+            interval_days = check_interval(repeat, body.repeat_interval_days)
             assigned = body.assigned_to
             if assigned is not None and assigned not in {u["id"] for u in users}:
                 raise HTTPException(400, "Исполнитель не найден")
@@ -483,9 +496,15 @@ def create_item(body: ItemIn, bg: BackgroundTasks,
                 # v0.3: задача на себя — авторитетно «Только мне»,
                 # независимо от присланной видимости (patch не форсируем)
                 visibility, shared = "private", "[]"
-            is_all_day = bool(body.is_all_day)
-            due = normalize_due(body.due_at, is_all_day)
-            offset = body.remind_offset_min if due else None
+            if kind == "task":
+                # v0.4: задача — только день: весь день и без напоминаний,
+                # независимо от присланного; due нормализуется к полуночи TZ семьи
+                is_all_day, offset = True, None
+                due = normalize_due(body.due_at, True)
+            else:
+                is_all_day = bool(body.is_all_day)
+                due = normalize_due(body.due_at, is_all_day)
+                offset = body.remind_offset_min if due else None
             weekdays = json.dumps(sorted({int(d) % 7 for d in body.repeat_weekdays})) \
                 if repeat == "weekly" else "[]"
             anchor = scheduler.anchor_day_for(due, repeat)
@@ -493,10 +512,11 @@ def create_item(body: ItemIn, bg: BackgroundTasks,
         cur = con.execute(
             """INSERT INTO items(list_id, kind, title, description, assigned_to,
                  visibility, shared_with, due_at, is_all_day, remind_at, remind_offset_min,
-                 repeat, repeat_weekdays, repeat_anchor_day, status, created_by, created_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'open', ?, ?)""",
+                 repeat, repeat_weekdays, repeat_anchor_day, repeat_interval_days,
+                 status, created_by, created_at)
+               VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'open', ?, ?)""",
             (lst["id"], kind, title, body.description or "", assigned, visibility, shared,
-             due, int(is_all_day), remind, offset, repeat, weekdays, anchor,
+             due, int(is_all_day), remind, offset, repeat, weekdays, anchor, interval_days,
              user["id"], db.now_iso()))
         item = dict(con.execute(scheduler.ITEM_SELECT + " WHERE i.id=?",
                                 (cur.lastrowid,)).fetchone())
@@ -557,6 +577,16 @@ def patch_item(item_id: int, body: ItemPatch, bg: BackgroundTasks,
                 item["due_at"] = normalize_due(data["due_at"], item["is_all_day"])
             if "remind_offset_min" in data:
                 item["remind_offset_min"] = data["remind_offset_min"]
+            if item["kind"] == "task":
+                # v0.4: задача — только день (авторитетно, в т.ч. при смене kind):
+                # весь день, без напоминаний, due — полночь того же дня в TZ семьи
+                item["is_all_day"] = 1
+                item["remind_offset_min"] = None
+                item["due_at"] = normalize_due(item["due_at"], True)
+            if "repeat_interval_days" in data:
+                item["repeat_interval_days"] = data["repeat_interval_days"]
+            item["repeat_interval_days"] = check_interval(
+                item["repeat"], item["repeat_interval_days"])
             if item["repeat"] != "weekly":
                 item["repeat_weekdays"] = "[]"
             item["remind_at"] = scheduler.remind_at_for(
@@ -572,12 +602,12 @@ def patch_item(item_id: int, body: ItemPatch, bg: BackgroundTasks,
             """UPDATE items SET list_id=?, kind=?, title=?, description=?, assigned_to=?,
                  visibility=?, shared_with=?, due_at=?, is_all_day=?, remind_at=?,
                  remind_offset_min=?, repeat=?, repeat_weekdays=?, repeat_anchor_day=?,
-                 last_reminded_at=? WHERE id=?""",
+                 repeat_interval_days=?, last_reminded_at=? WHERE id=?""",
             (item["list_id"], item["kind"], item["title"], item["description"],
              item["assigned_to"], item["visibility"], item["shared_with"], item["due_at"],
              item["is_all_day"], item["remind_at"], item["remind_offset_min"],
              item["repeat"], item["repeat_weekdays"], item["repeat_anchor_day"],
-             item["last_reminded_at"], item_id))
+             item["repeat_interval_days"], item["last_reminded_at"], item_id))
         updated = dict(con.execute(scheduler.ITEM_SELECT + " WHERE i.id=?",
                                    (item_id,)).fetchone())
 
@@ -635,7 +665,8 @@ def done_item(item_id: int, body: DoneIn, bg: BackgroundTasks,
                 weekdays = json.loads(item["repeat_weekdays"] or "[]")
                 new_due = scheduler.advance_due(
                     item["due_at"], item["repeat"], weekdays,
-                    item["repeat_anchor_day"], after_iso=now)
+                    item["repeat_anchor_day"], after_iso=now,
+                    interval_days=item["repeat_interval_days"])
                 new_remind = scheduler.remind_at_for(new_due, item["remind_offset_min"])
                 con.execute(
                     """UPDATE items SET due_at=?, remind_at=?, last_reminded_at=NULL,

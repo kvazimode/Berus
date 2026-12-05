@@ -1,4 +1,4 @@
-"""Проверка миграции v0.1 -> v0.2 на СУЩЕСТВУЮЩЕЙ БД (данные не теряются)."""
+"""Проверка миграции v0.1 -> v0.2 -> v0.4 на СУЩЕСТВУЮЩЕЙ БД (данные не теряются)."""
 import os
 import sys
 import tempfile
@@ -40,7 +40,7 @@ with db.db() as con:
     iid = con.execute("SELECT id FROM items LIMIT 1").fetchone()["id"]
 ok("БД на версии 1", db.connect().execute("PRAGMA user_version").fetchone()[0] == 1)
 
-# 2) применяем полный набор (v2) поверх существующей БД
+# 2) применяем полный набор (v2 + v0.4) поверх существующей БД
 db.MIGRATIONS = saved
 db.init_db()
 with db.db() as con:
@@ -49,10 +49,13 @@ with db.db() as con:
     admin = con.execute("SELECT * FROM users ORDER BY id LIMIT 1").fetchone()
     papa = con.execute("SELECT * FROM users WHERE login='papa'").fetchone()
     item = con.execute("SELECT * FROM items WHERE id=?", (iid,)).fetchone()
-ok("версия стала 2", ver == 2)
+ok("версия стала 3 (цепочка v0.2 + v0.4)", ver == 3)
 ok("колонка assignable добавлена", "assignable" in cols)
 ok("бутстрап-админ assignable=0", admin["assignable"] == 0)
 ok("существующий пользователь assignable=1", papa["assignable"] == 1)
 ok("старая задача сохранена", item is not None and item["title"] == "Старая задача")
 ok("назначение старой задачи сохранено", item["assigned_to"] == pid)
-print(f"\nМИГРАЦИЯ v0.1->v0.2: {PASSED} проверок пройдено")
+ok("v0.4: старая задача весь день, без напоминания, id сохранён",
+   item["is_all_day"] == 1 and item["remind_at"] is None
+   and item["remind_offset_min"] is None and item["due_at"] is None)
+print(f"\nМИГРАЦИЯ v0.1->v0.4: {PASSED} проверок пройдено")

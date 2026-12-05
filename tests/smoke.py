@@ -72,7 +72,54 @@ def login(client, login_, password):
     return r.json()
 
 
+def migration_v04_check():
+    """Миграция v0.4 на отдельной БД: старые задачи нормализуются, события целы."""
+    print("== миграция v0.4 (отдельная БД) ==")
+    orig_dir, orig_path = db.DATA_DIR, db.DB_PATH
+    tmp = Path(tempfile.mkdtemp(prefix="berus-mig-", dir="/tmp/opencode"))
+    db.DATA_DIR, db.DB_PATH = tmp, tmp / "berus.db"
+    try:
+        with db.db() as con:
+            con.executescript(db.MIGRATIONS[0][1])
+            con.executescript(db.MIGRATIONS[1][1])
+            con.execute("PRAGMA user_version=2")
+            con.execute("INSERT INTO users(name, login, pass_hash, color, is_admin, created_at)"
+                        " VALUES('Старый', 'old', 'x', '#3b82f6', 0, ?)", (db.now_iso(),))
+            con.execute("INSERT INTO lists(title, type, visibility, shared_with, created_by, created_at)"
+                        " VALUES('Дела', 'tasks', 'everyone', '[]', 1, ?)", (db.now_iso(),))
+            con.execute("""INSERT INTO items(list_id, kind, title, due_at, is_all_day,
+                             remind_at, remind_offset_min, repeat, created_by, created_at)
+                           VALUES(1, 'task', 'Старая задача', '2026-12-05T14:30:00Z', 0,
+                             '2026-12-05T13:30:00Z', 60, 'none', 1, ?)""", (db.now_iso(),))
+            con.execute("""INSERT INTO items(list_id, kind, title, due_at, is_all_day,
+                             remind_at, remind_offset_min, repeat, created_by, created_at)
+                           VALUES(1, 'event', 'Старое событие', '2026-12-05T14:30:00Z', 0,
+                             '2026-12-05T13:30:00Z', 60, 'none', 1, ?)""", (db.now_iso(),))
+        db.init_db()
+        with db.db() as con:
+            t = dict(con.execute("SELECT * FROM items WHERE kind='task'").fetchone())
+            e = dict(con.execute("SELECT * FROM items WHERE kind='event'").fetchone())
+            ver = con.execute("PRAGMA user_version").fetchone()[0]
+        ok("миграция: задача -> полночь того же дня в TZ семьи (Москва UTC+3)",
+           t["due_at"] == "2026-12-04T21:00:00Z" and t["is_all_day"] == 1)
+        ok("миграция: напоминания задачи убраны",
+           t["remind_at"] is None and t["remind_offset_min"] is None)
+        ok("миграция: событие не тронуто",
+           e["due_at"] == "2026-12-05T14:30:00Z" and e["remind_at"] == "2026-12-05T13:30:00Z"
+           and e["remind_offset_min"] == 60 and e["is_all_day"] == 0)
+        ok("миграция: repeat_interval_days добавлен, user_version=3",
+           "repeat_interval_days" in t and t["repeat_interval_days"] is None and ver == 3)
+        db.init_db()  # повторный прогон — идемпотентность
+        with db.db() as con:
+            t2 = dict(con.execute("SELECT * FROM items WHERE kind='task'").fetchone())
+            n = con.execute("SELECT COUNT(*) AS c FROM items").fetchone()["c"]
+        ok("миграция идемпотентна, строки не потеряны", t2 == t and n == 2)
+    finally:
+        db.DATA_DIR, db.DB_PATH = orig_dir, orig_path
+
+
 def main():
+    migration_v04_check()
     with TestClient(app) as admin:
         mama, papa = TestClient(app), TestClient(app)
         anon = TestClient(app)
@@ -98,7 +145,7 @@ def main():
         ok("index: лого/boot-сплэш на full-bleed maskable-иконке",
            r.text.count("/icons/icon-maskable-192.png") == 4)
         swt = admin.get("/sw.js").text
-        ok("sw: кэш bumped до v13", "berus-shell-v13" in swt)
+        ok("sw: кэш bumped до v14", "berus-shell-v14" in swt)
         ok("sw: v3-иконки в прекэше",
            "'/icons/icon-splash-512-v3.png'" in swt and "'/icons/icon-maskable-512-v3.png'" in swt)
         ok("sw: ядро stale-while-revalidate", "function swr(" in swt)
@@ -249,8 +296,17 @@ def main():
         clear()
         t_rem = mama.post("/api/items", json={"title": "Позвонить", "assigned_to": u_papa["id"],
                                               "due_at": iso_in(minutes=30), "remind_offset_min": 60}).json()
+        ok("v0.4: задача без времени и напоминания (форс на create)",
+           t_rem["is_all_day"] is True and t_rem["remind_at"] is None
+           and t_rem["remind_offset_min"] is None)
+        clear()  # отсекаем пуш назначения (триггер 1)
         scheduler.tick()
-        ok("напоминание задачи — только исполнителю", recipients() == [u_papa["id"]])
+        ok("v0.4: напоминание по задаче не приходит", not SENT)
+        ev_rem = mama.post("/api/items", json={"title": "Приём врача", "kind": "event",
+                                               "assigned_to": u_papa["id"],
+                                               "due_at": iso_in(minutes=30), "remind_offset_min": 60}).json()
+        scheduler.tick()
+        ok("напоминание события — только исполнителю", recipients() == [u_papa["id"]])
 
         print("== приёмка 8: повторяющаяся задача ==")
         clear()
@@ -274,19 +330,21 @@ def main():
         r = mama.post(f"/api/items/{t_weekly['id']}/done", json={"done": True}).json()
         nxt = db.parse_iso(r["due_at"]).astimezone(db.family_tz())
         ok("weekly переехал на понедельник в будущем", nxt.weekday() == 0 and r["due_at"] > db.now_iso())
-        # monthly: якорь 31 не сползает (31 дек -> 31 янв -> 28 фев -> 31 мар)
+        # monthly: якорь 31 не сползает (31 дек -> 31 янв -> 28 фев -> 31 мар).
+        # v0.4: задача нормализуется к полуночи TZ семьи (Москва UTC+3):
+        # 31 дек 00:00 MSK = 30 дек 21:00Z и т.д.
         t_month = mama.post("/api/items", json={"title": "31-го", "due_at": "2026-12-31T09:00:00Z",
                                                 "repeat": "monthly", "remind_offset_min": None}).json()
         r1 = mama.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
         r2 = mama.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
         r3 = mama.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
         ok("monthly 31->31->28->31 (якорь сохранён)",
-           r1["due_at"] == "2027-01-31T09:00:00Z" and r2["due_at"] == "2027-02-28T09:00:00Z"
-           and r3["due_at"] == "2027-03-31T09:00:00Z")
+           r1["due_at"] == "2027-01-30T21:00:00Z" and r2["due_at"] == "2027-02-27T21:00:00Z"
+           and r3["due_at"] == "2027-03-30T21:00:00Z")
         # правка названия не сбрасывает якорь
         mama.patch(f"/api/items/{t_month['id']}", json={"title": "31-го (правка)"})
         r4 = mama.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
-        ok("якорь жив после правки", r4["due_at"] == "2027-04-30T09:00:00Z")
+        ok("якорь жив после правки", r4["due_at"] == "2027-04-29T21:00:00Z")
 
         print("== приёмка 9: повторяющееся событие переносится само ==")
         clear()
@@ -417,7 +475,8 @@ def main():
         ok("кнопка take остаётся (в SW title=Берусь)", SENT[0][1]["take"] is True)
 
         print("== напоминание: пресеты ==")
-        t0 = mama.post("/api/items", json={"title": "В момент", "due_at": "2027-06-01T12:00:00Z",
+        t0 = mama.post("/api/items", json={"title": "В момент", "kind": "event",
+                                           "due_at": "2027-06-01T12:00:00Z",
                                            "remind_offset_min": 0}).json()
         ok("offset 0: remind == due", t0["remind_at"] == t0["due_at"])
         tn = mama.post("/api/items", json={"title": "Без напоминания", "due_at": "2027-06-01T12:00:00Z",
@@ -542,6 +601,71 @@ def main():
            and b2 != b1)
         ok("пересчёт после mock — снова build шелла",
            admin.get("/api/config").json()["build"] == expected)
+
+        print("== v0.4: семантика задачи — только дата ==")
+        clear()
+        t_sem = mama.post("/api/items", json={"title": "С временем", "due_at": "2027-06-01T15:45:00Z",
+                                              "is_all_day": False, "remind_offset_min": 15}).json()
+        clear()  # отсекаем пуш «без исполнителя» (триггер 2)
+        ok("create форсит: весь день, без напоминания",
+           t_sem["is_all_day"] is True and t_sem["remind_at"] is None
+           and t_sem["remind_offset_min"] is None)
+        ok("create: due -> полночь того же дня в TZ семьи", t_sem["due_at"] == "2027-05-31T21:00:00Z")
+        r = mama.patch(f"/api/items/{t_sem['id']}",
+                       json={"due_at": "2027-06-02T10:20:00Z", "remind_offset_min": 0}).json()
+        ok("patch форсит: напоминание не возвращается, due — полночь",
+           r["remind_at"] is None and r["remind_offset_min"] is None
+           and r["due_at"] == "2027-06-01T21:00:00Z")
+        r = mama.patch(f"/api/items/{t_sem['id']}",
+                       json={"kind": "event", "is_all_day": False,
+                             "due_at": "2027-06-01T15:45:00Z", "remind_offset_min": 60}).json()
+        ok("смена task->event: время и напоминание разрешены",
+           r["kind"] == "event" and r["is_all_day"] is False
+           and r["due_at"] == "2027-06-01T15:45:00Z" and r["remind_at"] == "2027-06-01T14:45:00Z")
+        r = mama.patch(f"/api/items/{t_sem['id']}", json={"kind": "task"}).json()
+        ok("смена event->task сразу: полночь, без напоминания",
+           r["is_all_day"] is True and r["remind_at"] is None
+           and r["due_at"] == "2027-05-31T21:00:00Z")
+        ok("пушей от правок нет", not SENT)
+
+        print("== v0.4: интервал повторения ==")
+        ok("interval без дней -> 400",
+           mama.post("/api/items", json={"title": "Икс", "kind": "event",
+                                         "repeat": "interval"}).status_code == 400)
+        ok("interval 0 дней -> 400",
+           mama.post("/api/items", json={"title": "Икс", "kind": "event", "repeat": "interval",
+                                         "repeat_interval_days": 0}).status_code == 400)
+        clear()
+        ev14 = mama.post("/api/items", json={"title": "Каждые 2 недели", "kind": "event",
+                                             "due_at": iso_in(minutes=-5), "repeat": "interval",
+                                             "repeat_interval_days": 14, "remind_offset_min": None}).json()
+        ok("interval сохранён", ev14["repeat_interval_days"] == 14)
+        scheduler.tick()
+        synced = next(i for i in mama.get("/api/items").json() if i["id"] == ev14["id"])
+        old_l = db.parse_iso(ev14["due_at"]).astimezone(db.family_tz())
+        new_l = db.parse_iso(synced["due_at"]).astimezone(db.family_tz())
+        ok("событие «каждые 2 недели» переехало на +14 дней в будущее",
+           synced["due_at"] > db.now_iso() and (new_l - old_l).days == 14)
+        ok("настенное время сохранено", (new_l.hour, new_l.minute) == (old_l.hour, old_l.minute))
+        # переход месяца и DST — юнитом advance_due
+        ok("interval +3 дня через месяц (30 дек -> 2 янв)",
+           scheduler.advance_due("2026-12-30T10:00:00Z", "interval", [], None, interval_days=3)
+           == "2027-01-02T10:00:00Z")
+        with mock.patch.object(db, "TZ", "Europe/Berlin"):
+            ok("interval DST-safe: 11:00 CET -> 11:00 CEST",
+               scheduler.advance_due("2027-03-27T10:00:00Z", "interval", [], None, interval_days=1)
+               == "2027-03-28T09:00:00Z")
+        r = mama.patch(f"/api/items/{ev14['id']}", json={"repeat": "daily"}).json()
+        ok("смена interval->daily: repeat_interval_days=NULL", r["repeat_interval_days"] is None)
+        ok("повторный patch daily без дней — ок",
+           mama.patch(f"/api/items/{ev14['id']}", json={"title": "Ежедневно"}).status_code == 200)
+        # задача с интервалом переезжает при выполнении
+        t_iv = mama.post("/api/items", json={"title": "Полив", "repeat": "interval",
+                                             "repeat_interval_days": 2, "due_at": iso_in(days=-1)}).json()
+        clear()
+        r = mama.post(f"/api/items/{t_iv['id']}/done", json={"done": True}).json()
+        ok("задача с interval переехала при выполнении",
+           r["status"] == "open" and r["due_at"] > db.now_iso())
 
         print("== синк и выход ==")
         s = papa.get("/api/sync").json()
