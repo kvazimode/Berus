@@ -31,6 +31,7 @@ function app() {
     shopNewTitle: '',
     sheet: null, quick: null, noteSheet: null, listSheet: null,
     settingsOpen: false,
+    historyOpen: false,
     themeMode: 'system',
     loginForm: { login: '', password: '', error: '', busy: false },
     pwForm: { old: '', new: '' },
@@ -53,10 +54,11 @@ function app() {
       this.calCursor.setDate(1);
       this.push.permission = ('Notification' in window) ? Notification.permission : 'unsupported';
 
-      // корневая запись истории; deep-link ляжет поверх неё
-      Nav.initRoot();
+      // deep-link читаем ДО initRoot: корневой replaceState очищает query
       const params = new URLSearchParams(location.search);
       if (params.get('item')) this.pendingItem = Number(params.get('item'));
+      // корневая запись истории = вкладка «Дела»; deep-link ляжет поверх неё
+      Nav.initRoot();
 
       // оверлеи: единый источник правды — popstate (Nav)
       Nav.register('item', {
@@ -67,9 +69,11 @@ function app() {
       Nav.register('note', { show: p => { this.noteSheet = p; }, hide: () => { this.noteSheet = null; } });
       Nav.register('list', { show: p => { this.listSheet = p; }, hide: () => { this.listSheet = null; } });
       Nav.register('settings', { show: () => { this.settingsOpen = true; }, hide: () => { this.settingsOpen = false; } });
+      Nav.register('history', { show: () => { this.historyOpen = true; }, hide: () => { this.historyOpen = false; } });
 
-      // табы — replaceState, чтобы «назад» не листал табы
-      this.$watch('tab', () => Nav.replaceTab());
+      // вкладка — из состояния истории: назад из календаря/списков → «Дела».
+      // Прямое присваивание (без goTab), чтобы не было ре-ентранса и записей.
+      Nav.onTab(t => { this.tab = t; });
 
       // тема
       this.themeMode = window.__berusThemeMode || 'system';
@@ -204,6 +208,25 @@ function app() {
       if (dy > 70 && el && el.scrollTop <= 0) this.closeOverlay();
     },
     openSettings() { this.settingsOpen = true; Nav.open('settings', null); },
+    openHistory() { this.historyOpen = true; Nav.open('history', null); },
+
+    // единственный способ переключения вкладок по таббару:
+    // корень = «Дела», не-«Дела» вкладка — ровно одна запись над корнем
+    goTab(tab) {
+      if (tab === this.tab) return;
+      if (tab === 'tasks') {
+        history.back();  // снимаем запись вкладки; переключение сделает onPop
+      } else if (this.tab === 'tasks') {
+        Nav.setTab(tab);
+        history.pushState(Nav.currentState(), '', location.pathname);
+        this.tab = tab;
+      } else {
+        // calendar <-> shopping: запись не плодим
+        Nav.setTab(tab);
+        history.replaceState(Nav.currentState(), '', location.pathname);
+        this.tab = tab;
+      }
+    },
 
     // ------------------------------------------------------------------ вход
     async doLogin() {
@@ -220,7 +243,9 @@ function app() {
 
     async doLogout() {
       try { await this.api('POST', '/api/logout'); } catch (e) { /* всё равно выходим */ }
-      Nav.back();
+      this.settingsOpen = false;
+      Nav.initRoot();  // после выхода корень — «Дела»
+      this.tab = 'tasks';
       this.me = null;
       this.users = []; this.lists = []; this.notes = []; this.items = []; this.shopping = [];
     },
@@ -391,6 +416,15 @@ function app() {
     },
 
     get feedCount() { return this.feedSections.reduce((n, s) => n + s.items.length, 0); },
+
+    // история выполненных: только задачи со статусом done (без покупок/событий);
+    // журнал не ведём — это срез текущего состояния items
+    get doneItems() {
+      return this.items
+        .filter(it => it.kind === 'task' && it.status === 'done')
+        .sort((a, b) => (b.done_at || '').localeCompare(a.done_at || '') || b.id - a.id);
+    },
+    get historyCount() { return this.doneItems.length; },
 
     get calTitle() {
       return `${MONTHS_FULL[this.calCursor.getMonth()]} ${this.calCursor.getFullYear()}`;
@@ -619,6 +653,13 @@ function app() {
     async toggleDone(it) {
       try {
         await this.api('POST', `/api/items/${it.id}/done`, { done: it.status !== 'done' });
+        await this.sync();
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async restoreItem(it) {
+      try {
+        await this.api('POST', `/api/items/${it.id}/done`, { done: false });
         await this.sync();
       } catch (e) { this.showToast(e.message); }
     },

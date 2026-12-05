@@ -1,7 +1,7 @@
 /* Берусь — Service Worker: app-shell, Web Push, кнопка «Берусь». */
 'use strict';
 
-const CACHE = 'berus-shell-v4';
+const CACHE = 'berus-shell-v6';
 const SHELL = [
   '/',
   '/index.html',

@@ -347,6 +347,10 @@ input:-webkit-autofill, textarea:-webkit-autofill, select:-webkit-autofill {
 /* настройки ниже остальных шторок: список/задача, открытые из настроек,
    рисуются поверх (при равном z-index решал бы порядок в DOM) */
 .settings-overlay { z-index: 40; }
+/* история — тоже ниже карточки задачи: тап по строке открывает карточку поверх */
+.history-overlay { z-index: 40; }
+.history-btn { margin-left: auto; }
+.history-row .btn { flex-shrink: 0; }
 .sheet {
   width: 100%;
   max-width: 640px;

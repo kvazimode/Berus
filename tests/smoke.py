@@ -92,7 +92,7 @@ def main():
            == {"192x192": "any maskable", "512x512": "any maskable"})
         ok("boot-сплэш в index (инлайн-стиль + div)",
            'id="boot-splash"' in r.text and "#boot-splash" in r.text)
-        ok("sw: кэш bumped до v4", "berus-shell-v4" in admin.get("/sw.js").text)
+        ok("sw: кэш bumped до v6", "berus-shell-v6" in admin.get("/sw.js").text)
         ok("alpine вендорен", admin.get("/vendor/alpine.min.js").status_code == 200)
         for icon in ("icon-192.png", "icon-512.png", "badge-96.png"):
             ok(f"иконка {icon}", admin.get(f"/icons/{icon}").status_code == 200)

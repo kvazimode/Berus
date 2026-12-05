@@ -1,14 +1,18 @@
 /* Берусь — менеджер оверлеев поверх History API (без роутер-библиотек).
    Единый источник правды: фактическое скрытие/показ делает только popstate.
-   Открытие -> pushState; закрытие по UI -> history.back(); таб -> replaceState. */
+   Открытие -> pushState; закрытие по UI -> history.back().
+   Табы: корень = «Дела»; не-«Дела» вкладка — ровно одна запись над корнем,
+   назад из календаря/списков возвращает на «Дела» (через onTab). */
 'use strict';
 
 window.Nav = (function () {
   const handlers = {};   // key -> { show(payload), hide() }
   const payloads = {};   // key -> последний payload (для возврата вперёд)
   let stack = [];        // ключи открытых оверлеев, снизу вверх
+  let currentTab = 'tasks';
+  let tabFn = null;      // колбэк смены вкладки из popstate
 
-  function currentState() { return { berus: { keys: stack.slice() } }; }
+  function currentState() { return { berus: { keys: stack.slice() }, tab: currentTab }; }
   function cleanUrl() { return location.pathname; }
 
   function register(key, h) { handlers[key] = h; }
@@ -16,8 +20,12 @@ window.Nav = (function () {
   // корневая запись при старте (deep-link ложится поверх неё)
   function initRoot() {
     stack = [];
-    history.replaceState({ berus: { keys: [] } }, '', cleanUrl());
+    currentTab = 'tasks';
+    history.replaceState({ berus: { keys: [] }, tab: 'tasks' }, '', cleanUrl());
   }
+
+  function setTab(tab) { currentTab = tab; }
+  function onTab(fn) { tabFn = fn; }
 
   function open(key, payload, targetUrl) {
     payloads[key] = payload;
@@ -50,13 +58,17 @@ window.Nav = (function () {
       stack.push(k);
       if (handlers[k]) handlers[k].show(payloads[k]);
     }
+    // вкладка — из состояния записи (корень всегда «Дела»)
+    const tab = (e.state && e.state.tab) || 'tasks';
+    currentTab = tab;
+    if (tabFn) tabFn(tab);
     // на корне (desired пуст) ничего не перехватываем — назад не запираем
   }
 
   window.addEventListener('popstate', onPop);
 
   return {
-    register, initRoot, open, back, replaceTab,
+    register, initRoot, open, back, replaceTab, setTab, onTab, currentState,
     get stack() { return stack.slice(); },
   };
 })();
