@@ -1,7 +1,7 @@
 /* Берусь — Service Worker: app-shell, Web Push, кнопка «Берусь». */
 'use strict';
 
-const CACHE = 'berus-shell-v10';
+const CACHE = 'berus-shell-v11';
 const SHELL = [
   '/',
   '/index.html',
@@ -10,8 +10,10 @@ const SHELL = [
   '/nav.js',
   '/manifest.json',
   '/vendor/alpine.min.js',
-  '/icons/icon-192-v2.png',
-  '/icons/icon-512-v2.png',
+  '/icons/icon-splash-192-v3.png',
+  '/icons/icon-splash-512-v3.png',
+  '/icons/icon-maskable-192-v3.png',
+  '/icons/icon-maskable-512-v3.png',
   '/icons/icon-maskable-192.png',
   '/icons/badge-96.png',
 ];
