@@ -11,6 +11,12 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 
+# идентификатор сборки для cache-busting (?v= в index.html, const BUILD в app.js):
+#   docker build --build-arg BUILD=$(git rev-parse --short HEAD) .
+# не задан — приложение выведет его из mtime файлов шелла при старте
+ARG BUILD
+ENV BUILD=${BUILD}
+
 ENV DATA_DIR=/data \
     PORT=8080
 

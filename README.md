@@ -82,10 +82,35 @@ server_name berus.example.com;` и `BASE_URL=https://berus.example.com` (без
 | `DATA_DIR`       | `./data` (в контейнере `/data`) | Том: база `berus.db`, VAPID-ключи, секрет cookie              |
 | `ADMIN_LOGIN`    | `admin`                  | Логин первичного админа (создаётся при первом запуске, если база пуста) |
 | `ADMIN_PASSWORD` | *(пусто)*                | Пароль первичного админа. Если пуст — генерируется и печатается в лог один раз |
+| `BUILD`          | *(пусто)*                | Идентификатор сборки для `?v=` в index.html и `const BUILD` в app.js: хеш коммита или дата-время деплоя. Пусто — выводится из mtime файлов шелла |
 
 VAPID-ключи генерируются автоматически при первом запуске и сохраняются в
 `DATA_DIR/vapid_private.pem`. Секрет подписи сессий — `DATA_DIR/secret.key`.
 Перезапуск контейнера не разлогинивает и не ломает подписки.
+
+### Деплой и версионирование шелла
+
+Задавайте `BUILD` на каждый деплой, чтобы URL активов менялись и телефон
+получал свежий шелл без очистки данных:
+
+```bash
+BUILD=$(git rev-parse --short HEAD) docker compose up -d --build
+# или дата-время деплоя: BUILD=$(date -u +%Y%m%d-%H%M%S)
+# образ отдельно: docker build --build-arg BUILD=$(git rev-parse --short HEAD) -t berus .
+```
+
+Если `BUILD` не задан, приложение при старте выводит идентификатор из mtime
+файлов шелла (`app.js`, `nav.js`, `styles.css`, `index.html`, `sw.js`) в UTC
+(`ГГГГММДД-ЧЧММСС`): любая правка шелла даёт новый `?v=`, рестарты значение не
+меняют. Текущее значение дублируется в `DATA_DIR/BUILD`.
+
+Механика: `/` и `/index.html` отдаются с подстановкой реального значения вместо
+`BUILD_STRING` во всех `?v=` (`Cache-Control: no-cache`), `/app.js` — с
+`const BUILD = '<то же значение>'`, оно же уходит в `/api/config` как `build`.
+Service worker кэширует шелл по версионным URL (stale-while-revalidate), поэтому
+старая версия по новому URL не отдастся. Если клиент всё же рассинхронизирован,
+`checkBuild` один раз за сессию снимает service worker, чистит кэши и
+перезагружает приложение (guard в sessionStorage — без цикла).
 
 ---
 

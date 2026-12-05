@@ -8,6 +8,7 @@ import json
 import logging
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
@@ -739,19 +740,31 @@ def config(user: dict = Depends(auth.current_user)):
 
 
 # ------------------------------------------------------------------- статика
-BUILD_FILE = Path(__file__).parent / "BUILD"
+# идентификатор сборки: env BUILD (хеш коммита/дата деплоя) либо выводится из
+# mtime файлов шелла — меняется при любой правке шелла, переживает рестарты
+SHELL_FILES = tuple(STATIC_DIR / n for n in
+                    ("app.js", "nav.js", "styles.css", "index.html", "sw.js"))
+_build_sig = None
+_build_value = None
 
 
 def build_string() -> str:
-    """Версия сборки для cache-busting: env BUILD или файл app/BUILD.
-    Меняется при каждом деплое; подставляется в index.html и app.js."""
+    """Версия сборки для cache-busting; подставляется в index.html и app.js.
+    env BUILD приоритетен; иначе UTC-дата-время свежего mtime шелла.
+    Текущее значение дублируется в DATA_DIR/BUILD (переживает рестарт)."""
+    global _build_sig, _build_value
     env = os.environ.get("BUILD")
     if env and env.strip():
         return env.strip()
-    try:
-        return BUILD_FILE.read_text(encoding="utf-8").strip() or "dev"
-    except OSError:
-        return "dev"
+    sig = max(p.stat().st_mtime_ns for p in SHELL_FILES)
+    if sig != _build_sig:
+        _build_sig = sig
+        _build_value = datetime.fromtimestamp(sig / 1e9, timezone.utc).strftime("%Y%m%d-%H%M%S")
+        try:
+            (db.DATA_DIR / "BUILD").write_text(_build_value + "\n", encoding="utf-8")
+        except OSError:
+            pass  # том ещё не создан — не критично, идентификатор уже вычислен
+    return _build_value
 
 
 # index.html и app.js отдаются с подстановкой BUILD_STRING (версионные query

@@ -8,7 +8,8 @@ const MONTHS_FULL = ['Январь', 'Февраль', 'Март', 'Апрель
 const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 // лимиты блоков стартового экрана «Главная»
 const HOME_LIMITS = { notes: 3, tasks: 5, events: 3, lists: 4 };
-// версия сборки: бэкенд подставляет BUILD_STRING при отдаче файла (env BUILD / app/BUILD)
+// версия сборки: бэкенд подставляет BUILD_STRING при отдаче файла
+// (env BUILD либо mtime шелла); то же значение уходит в /api/config
 const BUILD = 'BUILD_STRING';
 
 function pad(n) { return String(n).padStart(2, '0'); }

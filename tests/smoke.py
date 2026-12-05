@@ -98,7 +98,7 @@ def main():
         ok("index: лого/boot-сплэш на full-bleed maskable-иконке",
            r.text.count("/icons/icon-maskable-192.png") == 4)
         swt = admin.get("/sw.js").text
-        ok("sw: кэш bumped до v11", "berus-shell-v11" in swt)
+        ok("sw: кэш bumped до v13", "berus-shell-v13" in swt)
         ok("sw: v3-иконки в прекэше",
            "'/icons/icon-splash-512-v3.png'" in swt and "'/icons/icon-maskable-512-v3.png'" in swt)
         ok("sw: ядро stale-while-revalidate", "function swr(" in swt)
@@ -505,24 +505,43 @@ def main():
         ok("переназначение на себя без пуша", not SENT)
 
         print("== v0.4: build-версии шелла ==")
-        build_file = Path(__file__).resolve().parent.parent / "app" / "BUILD"
-        expected = build_file.read_text(encoding="utf-8").strip()
-        ok("config отдаёт build из app/BUILD", admin.get("/api/config").json()["build"] == expected)
+        expected = admin.get("/api/config").json()["build"]
+        ok("config: build — реальный идентификатор, не литерал",
+           bool(expected) and "BUILD_STRING" not in expected)
         r = admin.get("/")
-        ok("index: ?v=BUILD подставлен из файла",
+        ok("index: ?v=<build> подставлен, литерала нет",
            f"?v={expected}" in r.text and "BUILD_STRING" not in r.text)
+        ok("index: /index.html тоже с подстановкой",
+           f"?v={expected}" in admin.get("/index.html").text)
         ok("index: Cache-Control no-cache", "no-cache" in r.headers.get("cache-control", ""))
         r = admin.get("/app.js")
-        ok("app.js: const BUILD подставлен",
+        ok("app.js: const BUILD = build из config",
            f"const BUILD = '{expected}'" in r.text and "BUILD_STRING" not in r.text)
         ok("app.js: content-type javascript",
            r.headers["content-type"].startswith("application/javascript"))
+        ok("DATA_DIR/BUILD дублирует текущий build",
+           (Path(os.environ["DATA_DIR"]) / "BUILD").read_text(encoding="utf-8").strip() == expected)
         with mock.patch.dict(os.environ, {"BUILD": "test-build-123"}):
-            ok("env BUILD перекрывает файл",
+            ok("env BUILD перекрывает вычисление",
                admin.get("/api/config").json()["build"] == "test-build-123")
             ok("index: ?v= из env", "?v=test-build-123" in admin.get("/").text)
             ok("app.js: BUILD из env", "const BUILD = 'test-build-123'" in admin.get("/app.js").text)
-        ok("после снятия env — снова файл", admin.get("/api/config").json()["build"] == expected)
+        ok("после снятия env — снова вычисленный build",
+           admin.get("/api/config").json()["build"] == expected)
+        # fallback без env: идентификатор из mtime шелла, меняется при правке шелла
+        from app import main as main_mod
+        tmp_shell = Path(tempfile.mkdtemp(prefix="berus-build-", dir="/tmp/opencode")) / "app.js"
+        tmp_shell.write_text("x", encoding="utf-8")
+        os.utime(tmp_shell, (1_700_000_000, 1_700_000_000))
+        with mock.patch.object(main_mod, "SHELL_FILES", (tmp_shell,)):
+            b1 = main_mod.build_string()
+            os.utime(tmp_shell, (1_700_000_060, 1_700_000_060))
+            b2 = main_mod.build_string()
+        ok("mtime шелла задаёт build id (UTC дата-время)",
+           b1 == datetime.fromtimestamp(1_700_000_000, timezone.utc).strftime("%Y%m%d-%H%M%S")
+           and b2 != b1)
+        ok("пересчёт после mock — снова build шелла",
+           admin.get("/api/config").json()["build"] == expected)
 
         print("== синк и выход ==")
         s = papa.get("/api/sync").json()
