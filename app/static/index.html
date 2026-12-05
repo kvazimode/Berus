@@ -384,6 +384,8 @@
             </div>
             <div class="field-label">Срок</div>
             <div class="view-due" x-text="sheet.due_at ? fmtDue(sheet) : 'без срока'"></div>
+            <div class="field-label" x-show="sheet.repeat !== 'none'">Повтор</div>
+            <div class="view-due" x-show="sheet.repeat !== 'none'" x-text="fmtRepeat(sheet)"></div>
             <div class="sheet-extra">
               <button type="button" class="btn" x-show="sheetCanEdit"
                       @click="sheet.mode = 'edit'">Изменить</button>
@@ -487,7 +489,7 @@
               </template>
             </div>
             <div class="row" x-show="sheet.repeat === 'interval'">
-              <input type="number" min="1" x-model.number="sheet.repeat_interval_days" :disabled="!sheetCanEdit">
+              <input type="number" min="1" x-model.number="sheet.repeat_interval" :disabled="!sheetCanEdit">
               <select x-model="sheet.repeat_unit" :disabled="!sheetCanEdit">
                 <option value="days">дней</option>
                 <option value="weeks">недель</option>
@@ -570,6 +572,30 @@
             <div class="row" x-show="quick.remind === 'custom' && quick.due_date">
               <input type="number" min="0" x-model.number="quick.remind_custom_min">
               <span class="muted">минут до срока</span>
+            </div>
+          </div>
+
+          <div x-show="quick.kind === 'event'">
+            <div class="field-label">Повтор</div>
+            <select x-model="quick.repeat">
+              <option value="none">Нет</option>
+              <option value="daily">Ежедневно</option>
+              <option value="weekly">Еженедельно</option>
+              <option value="monthly">Ежемесячно</option>
+              <option value="interval">Свой интервал…</option>
+            </select>
+            <div class="chips-row" x-show="quick.repeat === 'weekly'">
+              <template x-for="(wd, i) in weekdayNames" :key="i">
+                <button type="button" class="chip" :class="{active: quick.repeat_weekdays.includes(i)}"
+                        @click="toggleWeekday(quick, i)" x-text="wd"></button>
+              </template>
+            </div>
+            <div class="row" x-show="quick.repeat === 'interval'">
+              <input type="number" min="1" x-model.number="quick.repeat_interval">
+              <select x-model="quick.repeat_unit">
+                <option value="days">дней</option>
+                <option value="weeks">недель</option>
+              </select>
             </div>
           </div>
 

@@ -14,6 +14,13 @@ const BUILD = 'BUILD_STRING';
 
 function pad(n) { return String(n).padStart(2, '0'); }
 function localDateStr(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
+// русская плюрализация: 1 день / 2 дня / 5 дней
+function pluralRu(n, one, few, many) {
+  const m10 = n % 10, m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+}
 function urlBase64ToUint8Array(base64String) {
   const padding = '='.repeat((4 - base64String.length % 4) % 4);
   const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
@@ -567,6 +574,23 @@ function app() {
       const d = new Date(it.due_at);
       return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
     },
+    // повтор для карточки просмотра (форма шторки: repeat_interval + repeat_unit)
+    fmtRepeat(form) {
+      if (form.repeat === 'daily') return 'ежедневно';
+      if (form.repeat === 'weekly') {
+        const ds = (form.repeat_weekdays || []).slice().sort((a, b) => a - b).map(i => WEEKDAYS[i]);
+        return ds.length ? 'еженедельно: ' + ds.join(', ') : 'еженедельно';
+      }
+      if (form.repeat === 'monthly') return 'ежемесячно';
+      if (form.repeat === 'interval') {
+        const n = Number(form.repeat_interval) || 0;
+        if (form.repeat_unit === 'weeks') {
+          return n === 1 ? 'каждую неделю' : `каждые ${n} ${pluralRu(n, 'неделю', 'недели', 'недель')}`;
+        }
+        return n === 1 ? 'каждый день' : `каждые ${n} ${pluralRu(n, 'день', 'дня', 'дней')}`;
+      }
+      return '';
+    },
     fmtDateTime(iso) {
       if (!iso) return '';
       return new Date(iso).toLocaleString('ru-RU', {
@@ -622,7 +646,7 @@ function app() {
           : (presets.includes(String(offset)) ? String(offset) : 'custom'),
         remind_custom_min: offset ?? 60,
         repeat: it.repeat, repeat_weekdays: [...(it.repeat_weekdays || [])],
-        repeat_interval_days: it.repeat === 'interval' ? (ivWeeks ? ivDays / 7 : (ivDays || 1)) : 1,
+        repeat_interval: it.repeat === 'interval' ? (ivWeeks ? ivDays / 7 : (ivDays || 1)) : 1,
         repeat_unit: ivWeeks ? 'weeks' : 'days',
         status: it.status, done_by_name: it.done_by_name, done_at: it.done_at,
         busy: false,
@@ -679,7 +703,7 @@ function app() {
           remind_offset_min: this.remindOffset(s), repeat: s.repeat,
           repeat_weekdays: s.repeat_weekdays,
           repeat_interval_days: s.repeat === 'interval'
-            ? (Number(s.repeat_interval_days) || 0) * (s.repeat_unit === 'weeks' ? 7 : 1)
+            ? (Number(s.repeat_interval) || 0) * (s.repeat_unit === 'weeks' ? 7 : 1)
             : null,
         });
         await this.sync();
@@ -773,6 +797,9 @@ function app() {
         // v0.4: у задачи нет времени и напоминания; у события — 09:00 и «за 1 час»
         due_date: dateStr || '', due_time: !isTask && dateStr ? '09:00' : '',
         is_all_day: isTask, remind: isTask ? 'none' : '60', remind_custom_min: 60, busy: false,
+        // повтор в quick настраивается только у события; поля есть у обоих типов,
+        // чтобы переключение вида не теряло значения
+        repeat: 'none', repeat_weekdays: [], repeat_interval: 1, repeat_unit: 'days',
       };
       Nav.open('quick', this.quick);
     },
@@ -794,6 +821,12 @@ function app() {
           visibility: q.visibility, shared_with: q.shared_with, list_id: q.list_id,
           due_at: this.composeDue(q), is_all_day: q.is_all_day,
           remind_offset_min: this.remindOffset(q),
+          // повтор доступен только событию; у задачи скрытые остатки не отправляем
+          repeat: q.kind === 'event' ? q.repeat : 'none',
+          repeat_weekdays: q.kind === 'event' && q.repeat === 'weekly' ? q.repeat_weekdays : [],
+          repeat_interval_days: q.kind === 'event' && q.repeat === 'interval'
+            ? (Number(q.repeat_interval) || 0) * (q.repeat_unit === 'weeks' ? 7 : 1)
+            : null,
         });
         Nav.back();
         await this.sync();
