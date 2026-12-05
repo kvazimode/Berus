@@ -103,6 +103,14 @@ function app() {
         const r = await fetch('/api/me', { credentials: 'same-origin' });
         if (r.ok) { this.me = await r.json(); await this.afterLogin(); }
       } catch (e) { /* офлайн — покажем форму входа */ }
+      this.hideBoot();  // ровно один раз, не дожидаясь успешного sync
+    },
+
+    hideBoot() {
+      const el = document.getElementById('boot-splash');
+      if (!el || el.classList.contains('hide')) return;
+      el.classList.add('hide');
+      setTimeout(() => el.remove(), 300);
     },
 
     async afterLogin() {
@@ -499,8 +507,11 @@ function app() {
       const offset = it.remind_offset_min;
       const presets = ['0', '15', '60', '1440'];
       return {
+        mode: 'view',  // v0.3: карточка открывается просмотром, правка — по кнопке
         id: it.id, kind: it.kind, title: it.title, description: it.description || '',
         assigned_to: it.assigned_to, visibility: it.visibility,
+        assigned_to_name: it.assigned_to_name, assigned_to_color: it.assigned_to_color,
+        due_at: it.due_at,
         shared_with: [...(it.shared_with || [])], list_id: it.list_id,
         created_by: it.created_by, list_type: it.list_type,
         due_date: due ? localDateStr(due) : '',
@@ -550,11 +561,30 @@ function app() {
           remind_offset_min: this.remindOffset(s), repeat: s.repeat,
           repeat_weekdays: s.repeat_weekdays,
         });
-        Nav.back();
         await this.sync();
+        if (this.sheet) {  // карточку могли закрыть во время сохранения
+          const it = this.items.find(i => i.id === s.id) || this.shopping.find(i => i.id === s.id);
+          if (it) {
+            // карточка остаётся открытой: свежий просмотр без новой записи истории;
+            // объект sheet обновляем на месте — x-if не пересоздаёт DOM
+            Object.assign(this.sheet, this.buildSheet(it));
+            Nav.open('item', it, '/?item=' + it.id);  // верх стека — item: replaceState
+          } else {
+            Nav.back();  // пункт стал недоступен — закрываем карточку
+          }
+        }
         this.showToast('Сохранено');
       } catch (e) { this.showToast(e.message); }
       if (this.sheet) this.sheet.busy = false;
+    },
+
+    cancelSheetEdit() {
+      const s = this.sheet;
+      if (!s) return;
+      const it = this.items.find(i => i.id === s.id) || this.shopping.find(i => i.id === s.id);
+      // несохранённые правки отбрасываются; объект тот же — без пересоздания x-if
+      if (it) Object.assign(s, this.buildSheet(it));
+      else Nav.back();
     },
 
     async deleteItem() {
@@ -594,16 +624,25 @@ function app() {
     },
 
     // ---------------------------------------------------------- быстрое добавление
-    openQuickAdd(dateStr) {
+    openQuickAdd(dateStr, kind = 'task') {
+      const assigned = (this.me && this.me.assignable) ? this.me.id : null;
+      const mine = assigned !== null && assigned === this.me.id;
       this.quick = {
-        title: '', kind: 'task', description: '', showDesc: false,
-        assigned_to: (this.me && this.me.assignable) ? this.me.id : null,
-        visibility: 'everyone', shared_with: [],
+        title: '', kind, description: '', showDesc: false,
+        assigned_to: assigned,
+        visibility: mine ? 'private' : 'everyone',  // на себя — «Только мне»
+        shared_with: [],
         list_id: this.taskLists.length ? this.taskLists[0].id : null,
         due_date: dateStr || '', due_time: dateStr ? '09:00' : '',
         is_all_day: false, remind: '60', remind_custom_min: 60, busy: false,
       };
       Nav.open('quick', this.quick);
+    },
+
+    pickQuickAssignee(uid) {
+      this.quick.assigned_to = uid;
+      // выбор «я» -> «Только мне»; дальше пользователь может переключить вручную
+      if (this.me && uid === this.me.id) this.quick.visibility = 'private';
     },
 
     async saveQuick() {

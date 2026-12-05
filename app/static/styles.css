@@ -344,6 +344,9 @@ input:-webkit-autofill, textarea:-webkit-autofill, select:-webkit-autofill {
   align-items: flex-end;
   justify-content: center;
 }
+/* настройки ниже остальных шторок: список/задача, открытые из настроек,
+   рисуются поверх (при равном z-index решал бы порядок в DOM) */
+.settings-overlay { z-index: 40; }
 .sheet {
   width: 100%;
   max-width: 640px;
@@ -373,6 +376,13 @@ input:-webkit-autofill, textarea:-webkit-autofill, select:-webkit-autofill {
 .sheet-extra { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
 .done-info { margin-top: 12px; font-size: 12.5px; color: var(--muted); }
 .readonly-hint { margin-top: 12px; font-size: 12.5px; color: var(--muted); }
+
+/* просмотр задачи (v0.3): краткая карточка, редактирование по кнопке */
+.view-kind { font-size: 12.5px; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.view-title { font-size: 17px; font-weight: 600; margin: 2px 0 6px; overflow-wrap: anywhere; }
+.view-desc { white-space: pre-wrap; font-size: 14px; margin-bottom: 6px; overflow-wrap: anywhere; }
+.view-assignee { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.view-due { font-size: 14px; }
 
 /* -------------------------------------------------------------- настройки */
 .settings-section { margin-bottom: 24px; }

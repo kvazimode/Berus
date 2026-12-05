@@ -6,6 +6,15 @@
   <title>Берусь!</title>
   <meta name="theme-color" content="#4f46e5" id="meta-theme">
   <meta name="mobile-web-app-capable" content="yes">
+  <!-- boot-сплэш: инлайн, чтобы рисоваться до JS и до внешних стилей -->
+  <style>
+    #boot-splash { position:fixed; inset:0; z-index:200; background:#12141c; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; transition:opacity .25s; }
+    #boot-splash.hide { opacity:0; pointer-events:none; }
+    #boot-splash .word { color:#e8eaf3; font-weight:700; font-size:22px; }
+    #boot-splash .spin { width:22px; height:22px; border-radius:50%; border:2px solid #2c3040; border-top-color:#8b93f8; animation:bspin 1s linear infinite; }
+    @keyframes bspin { to { transform:rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { #boot-splash .spin { animation:none; } #boot-splash { transition:none; } }
+  </style>
   <!-- тема до первой отрисовки: без белой вспышки (FOUC) -->
   <script>
     (function () {
@@ -26,7 +35,10 @@
   <script defer src="/app.js"></script>
   <script defer src="/vendor/alpine.min.js"></script>
 </head>
-<body x-data="app()" x-init="init()" x-cloak>
+<!-- без x-cloak на body: boot-сплэш виден до JS и перекрывает контент до гидрации -->
+<body x-data="app()" x-init="init()">
+  <div id="boot-splash"><img src="/icons/icon-192.png" width="72" height="72"
+    style="border-radius:18px" alt=""><div class="word">Берусь!</div><div class="spin"></div></div>
 
   <!-- ============================ ВХОД ============================ -->
   <div class="login-wrap" x-show="!me">
@@ -100,7 +112,7 @@
         <div class="chips-row">
           <button class="chip" :class="{active: personFilter === 'all'}" @click="personFilter = 'all'">Все</button>
           <button class="chip" :class="{active: personFilter === 'mine'}" @click="personFilter = 'mine'">Мои</button>
-          <template x-for="u in users" :key="u.id">
+          <template x-for="u in assignableUsers" :key="u.id">
             <button class="chip" :class="{active: personFilter === u.id}" @click="personFilter = u.id">
               <span class="dot" :style="`background:${u.color}`"></span><span x-text="u.name"></span>
             </button>
@@ -186,7 +198,7 @@
             </div>
           </template>
           <div class="empty" x-show="!dayItems.length">Нет дел на этот день</div>
-          <button class="btn wide" @click="openQuickAdd(selectedDay)">＋ добавить на день</button>
+          <button class="btn wide" @click="openQuickAdd(selectedDay, 'event')">＋ добавить на день</button>
         </div>
       </section>
 
@@ -204,11 +216,14 @@
 
         <template x-if="activeShopList">
           <div>
-            <div class="shop-add">
-              <input x-model="shopNewTitle" placeholder="Добавить пункт…"
-                     autocomplete="off" @keydown.enter="addShopItem()">
-              <button class="btn primary" @click="addShopItem()">＋</button>
-            </div>
+            <form autocomplete="off" @submit.prevent="addShopItem()">
+              <div class="shop-add">
+                <input type="text" name="shop-item" id="shop-new-title" autocomplete="off"
+                       inputmode="text" enterkeyhint="done" autocapitalize="sentences"
+                       x-model="shopNewTitle" placeholder="Добавить пункт…">
+                <button class="btn primary" type="submit">＋</button>
+              </div>
+            </form>
             <div class="shop-head">
               <span class="muted small" x-text="shopCountText"></span>
               <div class="shop-head-actions">
@@ -250,113 +265,149 @@
     </nav>
   </div>
 
-  <!-- ============================ ШТОРКА ЗАДАЧИ/СОБЫТИЯ (edit) ============================ -->
+  <!-- ============================ ШТОРКА ЗАДАЧИ/СОБЫТИЯ (view/edit) ============================ -->
   <div class="overlay" x-show="sheet" @click.self="closeOverlay()" x-cloak>
     <div class="sheet" @touchstart="swipeStart($event)" @touchend="swipeEnd($event)">
       <template x-if="sheet">
-        <form autocomplete="off" @submit.prevent>
-          <div class="sheet-head">
-            <div class="type-toggle">
-              <button type="button" :class="{active: sheet.kind === 'task'}" @click="sheet.kind = 'task'" :disabled="!sheetCanEdit">Задача</button>
-              <button type="button" :class="{active: sheet.kind === 'event'}" @click="sheet.kind = 'event'" :disabled="!sheetCanEdit">Событие</button>
+        <div>
+          <!-- VIEW: краткая карточка; правка — по кнопке «Изменить» -->
+          <div class="sheet-view" x-show="sheet.mode === 'view'">
+            <div class="sheet-head">
+              <span class="view-kind" x-text="sheet.kind === 'task' ? 'Задача' : 'Событие'"></span>
+              <button type="button" class="iconbtn" @click="closeOverlay()" aria-label="Закрыть">✕</button>
             </div>
-            <button type="button" class="iconbtn" @click="closeOverlay()" aria-label="Закрыть">✕</button>
-          </div>
-          <input class="title-input" type="text" name="title" id="item-title"
-                 autocomplete="off" inputmode="text" enterkeyhint="done" autocapitalize="sentences"
-                 x-model="sheet.title" placeholder="Название" :disabled="!sheetCanEdit">
-          <textarea x-model="sheet.description" placeholder="Описание (необязательно)"
-                    :disabled="!sheetCanEdit"></textarea>
-
-          <div class="field-label">Исполнитель</div>
-          <div class="chips-row">
-            <button type="button" class="chip" :class="{active: sheet.assigned_to === null}"
-                    @click="sheet.assigned_to = null" :disabled="!sheetCanEdit">Без исполнителя</button>
-            <template x-for="u in sheetAssigneeOptions" :key="u.id">
-              <button type="button" class="chip" :class="{active: sheet.assigned_to === u.id}"
-                      @click="sheet.assigned_to = u.id" :disabled="!sheetCanEdit">
-                <span class="dot" :style="`background:${u.color}`"></span><span x-text="u.name"></span>
-              </button>
-            </template>
-          </div>
-
-          <div class="field-label">Видимость</div>
-          <select x-model="sheet.visibility" :disabled="!sheetCanEdit">
-            <option value="everyone">Всем</option>
-            <option value="private">Только мне</option>
-            <option value="selected">Выбрать…</option>
-          </select>
-          <div class="chips-row" x-show="sheet.visibility === 'selected'">
-            <template x-for="u in users" :key="u.id">
-              <button type="button" class="chip" :class="{active: sheet.shared_with.includes(u.id)}"
-                      @click="toggleShared(sheet, u.id)" :disabled="!sheetCanEdit">
-                <span class="dot" :style="`background:${u.color}`"></span><span x-text="u.name"></span>
-              </button>
-            </template>
+            <h2 class="view-title selectable" x-text="sheet.title"></h2>
+            <div class="view-desc selectable" x-show="sheet.description" x-text="sheet.description"></div>
+            <div class="field-label">Исполнитель</div>
+            <div class="view-assignee">
+              <span class="assignee" x-show="sheet.assigned_to">
+                <span class="dot" :style="`background:${sheet.assigned_to_color || '#9ca3af'}`"></span>
+                <span x-text="sheet.assigned_to_name"></span>
+              </span>
+              <span class="assignee none" x-show="!sheet.assigned_to">без исполнителя</span>
+            </div>
+            <div class="field-label">Срок</div>
+            <div class="view-due" x-text="sheet.due_at ? fmtDue(sheet) : 'без срока'"></div>
+            <div class="sheet-extra">
+              <button type="button" class="btn" x-show="sheetCanEdit"
+                      @click="sheet.mode = 'edit'">Изменить</button>
+              <button type="button" class="btn primary"
+                      x-show="sheet.kind === 'task' && sheet.status === 'open' && sheetCanEdit"
+                      @click="doneFromSheet(true)">Выполнено</button>
+              <button type="button" class="btn"
+                      x-show="sheet.kind === 'task' && sheet.status === 'done' && sheetCanEdit"
+                      @click="doneFromSheet(false)">Вернуть в работу</button>
+              <button type="button" class="btn primary" x-show="sheet.kind === 'task' && !sheet.assigned_to"
+                      @click="takeItem()">Берусь!</button>
+            </div>
           </div>
 
-          <div class="field-label">Список</div>
-          <select x-model.number="sheet.list_id" :disabled="!sheetCanEdit">
-            <template x-for="l in taskLists" :key="l.id">
-              <option :value="l.id" x-text="l.title"></option>
-            </template>
-          </select>
+          <!-- EDIT: форма редактирования (без новой записи истории при входе) -->
+          <form autocomplete="off" @submit.prevent x-show="sheet.mode === 'edit'">
+            <div class="sheet-head">
+              <div class="type-toggle">
+                <button type="button" :class="{active: sheet.kind === 'task'}" @click="sheet.kind = 'task'" :disabled="!sheetCanEdit">Задача</button>
+                <button type="button" :class="{active: sheet.kind === 'event'}" @click="sheet.kind = 'event'" :disabled="!sheetCanEdit">Событие</button>
+              </div>
+              <button type="button" class="iconbtn" @click="closeOverlay()" aria-label="Закрыть">✕</button>
+            </div>
+            <input class="title-input" type="text" name="title" id="item-title"
+                   autocomplete="off" inputmode="text" enterkeyhint="done" autocapitalize="sentences"
+                   x-model="sheet.title" placeholder="Название" :disabled="!sheetCanEdit">
+            <textarea x-model="sheet.description" placeholder="Описание (необязательно)"
+                      :disabled="!sheetCanEdit"></textarea>
 
-          <div class="field-label">Дата и время</div>
-          <div class="row">
-            <input type="date" x-model="sheet.due_date" lang="ru" :disabled="!sheetCanEdit">
-            <input type="time" x-model="sheet.due_time" :disabled="!sheetCanEdit || sheet.is_all_day || !sheet.due_date">
-          </div>
-          <label class="checkline"><input type="checkbox" x-model="sheet.is_all_day" :disabled="!sheetCanEdit"> Весь день</label>
-          <button type="button" class="linkbtn" x-show="sheet.due_date" :disabled="!sheetCanEdit"
-                  @click="sheet.due_date = ''; sheet.due_time = ''">Убрать дату</button>
+            <div class="field-label">Исполнитель</div>
+            <div class="chips-row">
+              <button type="button" class="chip" :class="{active: sheet.assigned_to === null}"
+                      @click="sheet.assigned_to = null" :disabled="!sheetCanEdit">Без исполнителя</button>
+              <template x-for="u in sheetAssigneeOptions" :key="u.id">
+                <button type="button" class="chip" :class="{active: sheet.assigned_to === u.id}"
+                        @click="sheet.assigned_to = u.id" :disabled="!sheetCanEdit">
+                  <span class="dot" :style="`background:${u.color}`"></span><span x-text="u.name"></span>
+                </button>
+              </template>
+            </div>
 
-          <div class="field-label">Напоминание</div>
-          <select x-model="sheet.remind" :disabled="!sheetCanEdit || !sheet.due_date">
-            <option value="none">Без напоминания</option>
-            <option value="0">В момент</option>
-            <option value="15">За 15 минут</option>
-            <option value="60">За 1 час</option>
-            <option value="1440">За 1 день</option>
-            <option value="custom">Своё…</option>
-          </select>
-          <div class="row" x-show="sheet.remind === 'custom' && sheet.due_date">
-            <input type="number" min="0" x-model.number="sheet.remind_custom_min" :disabled="!sheetCanEdit">
-            <span class="muted">минут до срока</span>
-          </div>
+            <div class="field-label">Видимость</div>
+            <select x-model="sheet.visibility" :disabled="!sheetCanEdit">
+              <option value="everyone">Всем</option>
+              <option value="private">Только мне</option>
+              <option value="selected">Выбрать…</option>
+            </select>
+            <div class="chips-row" x-show="sheet.visibility === 'selected'">
+              <template x-for="u in users" :key="u.id">
+                <button type="button" class="chip" :class="{active: sheet.shared_with.includes(u.id)}"
+                        @click="toggleShared(sheet, u.id)" :disabled="!sheetCanEdit">
+                  <span class="dot" :style="`background:${u.color}`"></span><span x-text="u.name"></span>
+                </button>
+              </template>
+            </div>
 
-          <div class="field-label">Повтор</div>
-          <select x-model="sheet.repeat" :disabled="!sheetCanEdit">
-            <option value="none">Нет</option>
-            <option value="daily">Ежедневно</option>
-            <option value="weekly">Еженедельно</option>
-            <option value="monthly">Ежемесячно</option>
-          </select>
-          <div class="chips-row" x-show="sheet.repeat === 'weekly'">
-            <template x-for="(wd, i) in weekdayNames" :key="i">
-              <button type="button" class="chip" :class="{active: sheet.repeat_weekdays.includes(i)}"
-                      @click="toggleWeekday(sheet, i)" :disabled="!sheetCanEdit" x-text="wd"></button>
-            </template>
-          </div>
+            <div class="field-label">Список</div>
+            <select x-model.number="sheet.list_id" :disabled="!sheetCanEdit">
+              <template x-for="l in taskLists" :key="l.id">
+                <option :value="l.id" x-text="l.title"></option>
+              </template>
+            </select>
 
-          <div class="done-info" x-show="sheet.done_by_name"
-               x-text="`Последний раз выполнил(а): ${sheet.done_by_name}, ${fmtDateTime(sheet.done_at)}`"></div>
-          <div class="readonly-hint" x-show="!sheetCanEdit">Только чтение: редактировать может автор или исполнитель.</div>
+            <div class="field-label">Дата и время</div>
+            <div class="row">
+              <input type="date" x-model="sheet.due_date" lang="ru" :disabled="!sheetCanEdit">
+              <input type="time" x-model="sheet.due_time" :disabled="!sheetCanEdit || sheet.is_all_day || !sheet.due_date">
+            </div>
+            <label class="checkline"><input type="checkbox" x-model="sheet.is_all_day" :disabled="!sheetCanEdit"> Весь день</label>
+            <button type="button" class="linkbtn" x-show="sheet.due_date" :disabled="!sheetCanEdit"
+                    @click="sheet.due_date = ''; sheet.due_time = ''">Убрать дату</button>
 
-          <div class="sheet-extra">
-            <button type="button" class="btn primary" x-show="sheet.kind === 'task' && !sheet.assigned_to"
-                    @click="takeItem()">Берусь</button>
-            <button type="button" class="btn" x-show="sheetCanEdit && sheet.kind === 'task' && sheet.status === 'open'"
-                    @click="doneFromSheet(true)">✓ Выполнить</button>
-            <button type="button" class="btn" x-show="sheetCanEdit && sheet.kind === 'task' && sheet.status === 'done'"
-                    @click="doneFromSheet(false)">Вернуть в работу</button>
-          </div>
+            <div class="field-label">Напоминание</div>
+            <select x-model="sheet.remind" :disabled="!sheetCanEdit || !sheet.due_date">
+              <option value="none">Без напоминания</option>
+              <option value="0">В момент</option>
+              <option value="15">За 15 минут</option>
+              <option value="60">За 1 час</option>
+              <option value="1440">За 1 день</option>
+              <option value="custom">Своё…</option>
+            </select>
+            <div class="row" x-show="sheet.remind === 'custom' && sheet.due_date">
+              <input type="number" min="0" x-model.number="sheet.remind_custom_min" :disabled="!sheetCanEdit">
+              <span class="muted">минут до срока</span>
+            </div>
 
-          <div class="sheet-actions" x-show="sheetCanEdit">
-            <button type="button" class="btn danger-ghost" @click="deleteItem()">Удалить</button>
-            <button type="button" class="btn primary" @click="saveItem()" :disabled="sheet.busy">Сохранить</button>
-          </div>
-        </form>
+            <div class="field-label">Повтор</div>
+            <select x-model="sheet.repeat" :disabled="!sheetCanEdit">
+              <option value="none">Нет</option>
+              <option value="daily">Ежедневно</option>
+              <option value="weekly">Еженедельно</option>
+              <option value="monthly">Ежемесячно</option>
+            </select>
+            <div class="chips-row" x-show="sheet.repeat === 'weekly'">
+              <template x-for="(wd, i) in weekdayNames" :key="i">
+                <button type="button" class="chip" :class="{active: sheet.repeat_weekdays.includes(i)}"
+                        @click="toggleWeekday(sheet, i)" :disabled="!sheetCanEdit" x-text="wd"></button>
+              </template>
+            </div>
+
+            <div class="done-info" x-show="sheet.done_by_name"
+                 x-text="`Последний раз выполнил(а): ${sheet.done_by_name}, ${fmtDateTime(sheet.done_at)}`"></div>
+            <div class="readonly-hint" x-show="!sheetCanEdit">Только чтение: редактировать может автор или исполнитель.</div>
+
+            <div class="sheet-extra">
+              <button type="button" class="btn primary" x-show="sheet.kind === 'task' && !sheet.assigned_to"
+                      @click="takeItem()">Берусь</button>
+              <button type="button" class="btn" x-show="sheetCanEdit && sheet.kind === 'task' && sheet.status === 'open'"
+                      @click="doneFromSheet(true)">✓ Выполнить</button>
+              <button type="button" class="btn" x-show="sheetCanEdit && sheet.kind === 'task' && sheet.status === 'done'"
+                      @click="doneFromSheet(false)">Вернуть в работу</button>
+            </div>
+
+            <div class="sheet-actions">
+              <button type="button" class="btn" @click="cancelSheetEdit()">Отмена</button>
+              <button type="button" class="btn danger-ghost" x-show="sheetCanEdit" @click="deleteItem()">Удалить</button>
+              <button type="button" class="btn primary" x-show="sheetCanEdit" @click="saveItem()" :disabled="sheet.busy">Сохранить</button>
+            </div>
+          </form>
+        </div>
       </template>
     </div>
   </div>
@@ -387,7 +438,7 @@
                     @click="quick.assigned_to = null">Без исполнителя</button>
             <template x-for="u in assignableUsers" :key="u.id">
               <button type="button" class="chip" :class="{active: quick.assigned_to === u.id}"
-                      @click="quick.assigned_to = u.id">
+                      @click="pickQuickAssignee(u.id)">
                 <span class="dot" :style="`background:${u.color}`"></span><span x-text="u.name"></span>
               </button>
             </template>
@@ -522,7 +573,7 @@
   </div>
 
   <!-- ============================ НАСТРОЙКИ ============================ -->
-  <div class="overlay" x-show="settingsOpen" @click.self="closeOverlay()" x-cloak>
+  <div class="overlay settings-overlay" x-show="settingsOpen" @click.self="closeOverlay()" x-cloak>
     <div class="sheet tall" @touchstart="swipeStart($event)" @touchend="swipeEnd($event)">
       <div class="sheet-head">
         <h2>Настройки</h2>

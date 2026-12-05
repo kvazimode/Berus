@@ -476,6 +476,10 @@ def create_item(body: ItemIn, bg: BackgroundTasks,
             if assigned is not None and assigned not in {u["id"] for u in users}:
                 raise HTTPException(400, "Исполнитель не найден")
             shared = clean_shared(con, body.shared_with, user["id"])
+            if assigned == user["id"]:
+                # v0.3: задача на себя — авторитетно «Только мне»,
+                # независимо от присланной видимости (patch не форсируем)
+                visibility, shared = "private", "[]"
             is_all_day = bool(body.is_all_day)
             due = normalize_due(body.due_at, is_all_day)
             offset = body.remind_offset_min if due else None

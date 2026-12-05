@@ -85,6 +85,14 @@ def main():
         mf = admin.get("/manifest.json").json()
         ok("manifest name/short_name = Берусь!", mf["name"] == "Берусь!" and mf["short_name"] == "Берусь!")
         ok("manifest display standalone, scope /", mf["display"] == "standalone" and mf["scope"] == "/")
+        ok("manifest: тёмный нативный сплэш",
+           mf["background_color"] == "#12141c" and mf["theme_color"] == "#12141c")
+        ok("manifest: icons 192/512 any maskable",
+           {i["sizes"]: i["purpose"] for i in mf["icons"]}
+           == {"192x192": "any maskable", "512x512": "any maskable"})
+        ok("boot-сплэш в index (инлайн-стиль + div)",
+           'id="boot-splash"' in r.text and "#boot-splash" in r.text)
+        ok("sw: кэш bumped до v4", "berus-shell-v4" in admin.get("/sw.js").text)
         ok("alpine вендорен", admin.get("/vendor/alpine.min.js").status_code == 200)
         for icon in ("icon-192.png", "icon-512.png", "badge-96.png"):
             ok(f"иконка {icon}", admin.get(f"/icons/{icon}").status_code == 200)
@@ -457,6 +465,31 @@ def main():
            admin.post(f"/api/users/{u_papa['id']}/password", json={"password": "reset123"}).status_code == 200)
         c6 = TestClient(app)
         login(c6, "papa", "reset123")
+
+        print("== v0.3: задача на себя -> авторитетно private ==")
+        clear()
+        it_self = mama.post("/api/items", json={"title": "Себе с видимостью", "assigned_to": u_mama["id"],
+                                                "visibility": "everyone",
+                                                "shared_with": [u_papa["id"]]}).json()
+        ok("create форсирует private и пустой shared_with",
+           it_self["visibility"] == "private" and it_self["shared_with"] == [])
+        ok("папа не видит задачу на себя",
+           all(i["id"] != it_self["id"] for i in papa.get("/api/items").json()))
+        ok("мама видит свою (private -> замок в ленте)",
+           any(i["id"] == it_self["id"] and i["visibility"] == "private"
+               for i in mama.get("/api/items").json()))
+        ok("пушей нет", not SENT)
+        clear()
+        it_other = mama.post("/api/items", json={"title": "Сначала на папу",
+                                                 "assigned_to": u_papa["id"]}).json()
+        clear()
+        r = mama.patch(f"/api/items/{it_other['id']}",
+                       json={"assigned_to": u_mama["id"], "visibility": "everyone"})
+        ok("patch не форсит: явный everyone уважается",
+           r.json()["visibility"] == "everyone" and r.json()["assigned_to"] == u_mama["id"])
+        ok("после patch задача видна папе",
+           any(i["id"] == it_other["id"] for i in papa.get("/api/items").json()))
+        ok("переназначение на себя без пуша", not SENT)
 
         print("== синк и выход ==")
         s = papa.get("/api/sync").json()
