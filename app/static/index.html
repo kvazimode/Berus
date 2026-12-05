@@ -38,7 +38,7 @@
     })();
   </script>
   <link rel="manifest" href="/manifest.json">
-  <link rel="icon" type="image/png" href="/icons/icon-192.png">
+  <link rel="icon" type="image/png" href="/icons/icon-maskable-192.png">
   <link rel="stylesheet" href="/styles.css?v=BUILD_STRING">
   <script defer src="/nav.js?v=BUILD_STRING"></script>
   <script defer src="/app.js?v=BUILD_STRING"></script>
@@ -46,13 +46,13 @@
 </head>
 <!-- без x-cloak на body: boot-сплэш виден до JS и перекрывает контент до гидрации -->
 <body x-data="app()" x-init="init()">
-  <div id="boot-splash"><img src="/icons/icon-192.png" width="72" height="72"
+  <div id="boot-splash"><img src="/icons/icon-maskable-192.png" width="72" height="72"
     style="border-radius:18px" alt=""><div class="word">Берусь!</div><div class="spin"></div></div>
 
   <!-- ============================ ВХОД ============================ -->
   <div class="login-wrap" x-show="!me">
     <form class="login-card" @submit.prevent="doLogin()">
-      <img class="login-logo" src="/icons/icon-192.png" alt="Берусь!">
+      <img class="login-logo" src="/icons/icon-maskable-192.png" alt="Берусь!">
       <h1>Берусь!</h1>
       <p class="muted">Семейные дела, события и покупки</p>
       <input x-model="loginForm.login" placeholder="Логин" autocomplete="username" required>
@@ -67,7 +67,7 @@
   <div x-show="me">
     <header class="topbar">
       <div class="brand">
-        <img src="/icons/icon-192.png" alt="">
+        <img src="/icons/icon-maskable-192.png" alt="">
         <span>Берусь!</span>
       </div>
       <div class="topbar-right">

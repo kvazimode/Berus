@@ -1,7 +1,7 @@
 /* Берусь — Service Worker: app-shell, Web Push, кнопка «Берусь». */
 'use strict';
 
-const CACHE = 'berus-shell-v8';
+const CACHE = 'berus-shell-v9';
 const SHELL = [
   '/',
   '/index.html',
@@ -12,11 +12,14 @@ const SHELL = [
   '/vendor/alpine.min.js',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
+  '/icons/icon-maskable-192.png',
+  '/icons/icon-maskable-512.png',
   '/icons/badge-96.png',
 ];
-// ядро приложения — network-first: кэш только офлайн-фолбэк,
-// чтобы index/app/nav/styles/manifest не приходили в разных версиях
-const CORE = ['/', '/index.html', '/app.js', '/nav.js', '/styles.css', '/manifest.json'];
+// ядро приложения — stale-while-revalidate: мгновенно из кэша + фоновое обновление.
+// Безопасно: URL активов версионные (?v=BUILD) — старая версия по новому URL не отдастся.
+// sw.js/manifest.json — no-cache: всегда сеть, в кэш не пишем
+const NO_CACHE = ['/sw.js', '/manifest.json'];
 
 self.addEventListener('install', event => {
   event.waitUntil(
@@ -38,38 +41,35 @@ self.addEventListener('fetch', event => {
   // API — только сеть (никакой офлайн-очереди записи)
   if (url.pathname.startsWith('/api/')) return;
 
+  // навигация — тот же SWR, что и index.html: шелл мгновенно из кэша,
+  // фоновое обновление кладётся под ключ '/' (query deep-link не кэшируем)
   if (event.request.mode === 'navigate') {
-    event.respondWith(fetch(event.request).catch(() => caches.match('/')));
+    event.respondWith(swr(event.request, '/'));
     return;
   }
-  // ядро (app.js/nav.js/styles.css/manifest.json/index.html): сначала сеть,
-  // кэш — только когда сети нет; успешный ответ обновляет кэш
-  if (CORE.includes(url.pathname)) {
-    event.respondWith(
-      fetch(event.request).then(resp => {
-        if (resp && resp.ok) {
-          const copy = resp.clone();
-          caches.open(CACHE).then(cache => cache.put(event.request, copy));
-        }
-        return resp;
-      }).catch(() => caches.match(event.request))
-    );
+  // sw.js/manifest.json — только сеть (no-cache); у manifest офлайн-фолбэк из precache
+  if (NO_CACHE.includes(url.pathname)) {
+    event.respondWith(fetch(event.request).catch(() => caches.match(event.request)));
     return;
   }
-  // прочая статика app-shell (иконки, вендор): stale-while-revalidate
-  event.respondWith(
-    caches.match(event.request).then(cached => {
-      const fresh = fetch(event.request).then(resp => {
-        if (resp && resp.ok) {
-          const copy = resp.clone();
-          caches.open(CACHE).then(cache => cache.put(event.request, copy));
-        }
-        return resp;
-      }).catch(() => cached);
-      return cached || fresh;
-    })
-  );
+  // ядро (index/app/nav/styles) и прочая статика app-shell (иконки, вендор):
+  // stale-while-revalidate, ключ кэша — версионный URL запроса
+  event.respondWith(swr(event.request, event.request));
 });
+
+// мгновенно из кэша + фоновое обновление; офлайн — кэш
+function swr(request, key) {
+  return caches.match(key).then(cached => {
+    const fresh = fetch(request).then(resp => {
+      if (resp && resp.ok) {
+        const copy = resp.clone();
+        caches.open(CACHE).then(cache => cache.put(key, copy));
+      }
+      return resp;
+    }).catch(() => cached);
+    return cached || fresh;
+  });
+}
 
 /* ------------------------------------------------------------------- push */
 self.addEventListener('push', event => {
@@ -79,7 +79,7 @@ self.addEventListener('push', event => {
 
   const options = {
     body: p.body || '',
-    icon: '/icons/icon-192.png',
+    icon: '/icons/icon-maskable-192.png',
     badge: '/icons/badge-96.png',
     tag: p.tag || undefined,
     renotify: !!p.tag,
