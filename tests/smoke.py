@@ -145,7 +145,7 @@ def main():
         ok("index: лого/boot-сплэш на full-bleed maskable-иконке",
            r.text.count("/icons/icon-maskable-192.png") == 4)
         swt = admin.get("/sw.js").text
-        ok("sw: кэш bumped до v14", "berus-shell-v14" in swt)
+        ok("sw: кэш bumped до v15", "berus-shell-v15" in swt)
         ok("sw: v3-иконки в прекэше",
            "'/icons/icon-splash-512-v3.png'" in swt and "'/icons/icon-maskable-512-v3.png'" in swt)
         ok("sw: ядро stale-while-revalidate", "function swr(" in swt)
@@ -562,6 +562,26 @@ def main():
         ok("после patch задача видна папе",
            any(i["id"] == it_other["id"] for i in papa.get("/api/items").json()))
         ok("переназначение на себя без пуша", not SENT)
+
+        print("== хотфикс: форс private — только задача на себя ==")
+        clear()
+        it_other_priv = mama.post("/api/items", json={"title": "На папу приватная",
+                                                      "assigned_to": u_papa["id"],
+                                                      "visibility": "private"}).json()
+        ok("create: private на другого не форсится в everyone",
+           it_other_priv["visibility"] == "private")
+        ok("исполнитель видит приватную задачу",
+           any(i["id"] == it_other_priv["id"] for i in papa.get("/api/items").json()))
+        ok("прочие не видят приватную задачу",
+           all(i["id"] != it_other_priv["id"] for i in admin.get("/api/items").json()))
+        clear()
+        register_sub(papa, "papa")  # подписка папы удалена в 404/410-тесте выше
+        it_none_everyone = mama.post("/api/items", json={"title": "Свободная всем",
+                                                         "assigned_to": None,
+                                                         "visibility": "everyone"}).json()
+        ok("create: без исполнителя + everyone -> «Возьмётесь?» другим",
+           recipients() == sorted([admin_id, u_papa["id"]])
+           and SENT[0][1]["take"] is True)
 
         print("== v0.4: build-версии шелла ==")
         expected = admin.get("/api/config").json()["build"]

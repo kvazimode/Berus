@@ -806,8 +806,19 @@ function app() {
 
     pickQuickAssignee(uid) {
       this.quick.assigned_to = uid;
-      // выбор «я» -> «Только мне»; дальше пользователь может переключить вручную
-      if (this.me && uid === this.me.id) this.quick.visibility = 'private';
+      if (!this.me) return;
+      // «я» -> «Только мне»; другой или «без исполнителя» -> автоматическое
+      // «Только мне» меняем на «Всем»; явный выбор пользователя не перетираем
+      if (uid === this.me.id) this.quick.visibility = 'private';
+      else if (this.quick.visibility === 'private') this.quick.visibility = 'everyone';
+    },
+
+    // то же правило в шторке редактирования — без расхождения с quick
+    pickSheetAssignee(uid) {
+      this.sheet.assigned_to = uid;
+      if (!this.me) return;
+      if (uid === this.me.id) this.sheet.visibility = 'private';
+      else if (this.sheet.visibility === 'private') this.sheet.visibility = 'everyone';
     },
 
     async saveQuick() {

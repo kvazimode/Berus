@@ -418,10 +418,10 @@
             <div class="field-label">Исполнитель</div>
             <div class="chips-row">
               <button type="button" class="chip" :class="{active: sheet.assigned_to === null}"
-                      @click="sheet.assigned_to = null" :disabled="!sheetCanEdit">Без исполнителя</button>
+                      @click="pickSheetAssignee(null)" :disabled="!sheetCanEdit">Без исполнителя</button>
               <template x-for="u in sheetAssigneeOptions" :key="u.id">
                 <button type="button" class="chip" :class="{active: sheet.assigned_to === u.id}"
-                        @click="sheet.assigned_to = u.id" :disabled="!sheetCanEdit">
+                        @click="pickSheetAssignee(u.id)" :disabled="!sheetCanEdit">
                   <span class="dot" :style="`background:${u.color}`"></span><span x-text="u.name"></span>
                 </button>
               </template>
@@ -543,7 +543,7 @@
           <div class="field-label">Исполнитель</div>
           <div class="chips-row">
             <button type="button" class="chip" :class="{active: quick.assigned_to === null}"
-                    @click="quick.assigned_to = null">Без исполнителя</button>
+                    @click="pickQuickAssignee(null)">Без исполнителя</button>
             <template x-for="u in assignableUsers" :key="u.id">
               <button type="button" class="chip" :class="{active: quick.assigned_to === u.id}"
                       @click="pickQuickAssignee(u.id)">
