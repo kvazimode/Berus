@@ -107,12 +107,15 @@ function app() {
         const r = await fetch('/api/me', { credentials: 'same-origin' });
         if (r.ok) { this.me = await r.json(); await this.afterLogin(); }
       } catch (e) { /* офлайн — покажем форму входа */ }
-      this.hideBoot();  // ровно один раз, не дожидаясь успешного sync
+      finally { this.hideBoot(); }  // ровно один раз, в т.ч. офлайн и при ошибке
     },
 
     hideBoot() {
+      if (window.__hideBoot) { window.__hideBoot(); return; }
+      // страховка на случай старого index.html без инлайн-скрипта
       const el = document.getElementById('boot-splash');
-      if (!el || el.classList.contains('hide')) return;
+      if (!el || el.dataset.hidden) return;
+      el.dataset.hidden = '1';
       el.classList.add('hide');
       setTimeout(() => el.remove(), 300);
     },
@@ -422,7 +425,7 @@ function app() {
     get doneItems() {
       return this.items
         .filter(it => it.kind === 'task' && it.status === 'done')
-        .sort((a, b) => (b.done_at || '').localeCompare(a.done_at || '') || b.id - a.id);
+        .sort((a, b) => String(b.done_at || '').localeCompare(String(a.done_at || '')) || b.id - a.id);
     },
     get historyCount() { return this.doneItems.length; },
 
@@ -653,13 +656,6 @@ function app() {
     async toggleDone(it) {
       try {
         await this.api('POST', `/api/items/${it.id}/done`, { done: it.status !== 'done' });
-        await this.sync();
-      } catch (e) { this.showToast(e.message); }
-    },
-
-    async restoreItem(it) {
-      try {
-        await this.api('POST', `/api/items/${it.id}/done`, { done: false });
         await this.sync();
       } catch (e) { this.showToast(e.message); }
     },

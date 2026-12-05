@@ -15,6 +15,15 @@
     @keyframes bspin { to { transform:rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) { #boot-splash .spin { animation:none; } #boot-splash { transition:none; } }
   </style>
+  <!-- страховка сплэша: гаснет сам при ошибке/зависании init, максимум через 3.5с -->
+  <script>
+    window.__hideBoot = () => { const el = document.getElementById('boot-splash');
+      if (!el || el.dataset.hidden) return; el.dataset.hidden = '1';
+      el.classList.add('hide'); setTimeout(() => el.remove(), 300); };
+    setTimeout(window.__hideBoot, 3500);
+    window.addEventListener('error', window.__hideBoot);
+    window.addEventListener('unhandledrejection', window.__hideBoot);
+  </script>
   <!-- тема до первой отрисовки: без белой вспышки (FOUC) -->
   <script>
     (function () {
@@ -588,7 +597,7 @@
             <div class="muted small" x-text="`${it.done_by_name || '—'} · ${fmtDateTime(it.done_at)}`"></div>
             <div class="muted small" x-show="taskLists.length > 1" x-text="it.list_title"></div>
           </div>
-          <button class="btn small ghost" @click.stop="restoreItem(it)">Вернуть</button>
+          <button class="btn small ghost" @click.stop="toggleDone(it)">Вернуть</button>
         </div>
       </template>
       <div class="empty" x-show="!historyCount">Пока ничего не выполнено</div>

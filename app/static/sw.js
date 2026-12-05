@@ -1,7 +1,7 @@
 /* Берусь — Service Worker: app-shell, Web Push, кнопка «Берусь». */
 'use strict';
 
-const CACHE = 'berus-shell-v6';
+const CACHE = 'berus-shell-v7';
 const SHELL = [
   '/',
   '/index.html',
@@ -14,6 +14,9 @@ const SHELL = [
   '/icons/icon-512.png',
   '/icons/badge-96.png',
 ];
+// ядро приложения — network-first: кэш только офлайн-фолбэк,
+// чтобы index/app/nav/styles/manifest не приходили в разных версиях
+const CORE = ['/', '/index.html', '/app.js', '/nav.js', '/styles.css', '/manifest.json'];
 
 self.addEventListener('install', event => {
   event.waitUntil(
@@ -39,7 +42,21 @@ self.addEventListener('fetch', event => {
     event.respondWith(fetch(event.request).catch(() => caches.match('/')));
     return;
   }
-  // статика app-shell: stale-while-revalidate
+  // ядро (app.js/nav.js/styles.css/manifest.json/index.html): сначала сеть,
+  // кэш — только когда сети нет; успешный ответ обновляет кэш
+  if (CORE.includes(url.pathname)) {
+    event.respondWith(
+      fetch(event.request).then(resp => {
+        if (resp && resp.ok) {
+          const copy = resp.clone();
+          caches.open(CACHE).then(cache => cache.put(event.request, copy));
+        }
+        return resp;
+      }).catch(() => caches.match(event.request))
+    );
+    return;
+  }
+  // прочая статика app-shell (иконки, вендор): stale-while-revalidate
   event.respondWith(
     caches.match(event.request).then(cached => {
       const fresh = fetch(event.request).then(resp => {
