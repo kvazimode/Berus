@@ -6,10 +6,12 @@ X-Forwarded-Proto (Secure-cookie).
 """
 import json
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -733,9 +735,41 @@ def sync(user: dict = Depends(auth.current_user)):
 
 @app.get("/api/config")
 def config(user: dict = Depends(auth.current_user)):
-    return {"name": "Берусь", "tz": db.TZ, "base_url": db.BASE_URL}
+    return {"name": "Берусь", "tz": db.TZ, "base_url": db.BASE_URL, "build": build_string()}
 
 
 # ------------------------------------------------------------------- статика
+BUILD_FILE = Path(__file__).parent / "BUILD"
+
+
+def build_string() -> str:
+    """Версия сборки для cache-busting: env BUILD или файл app/BUILD.
+    Меняется при каждом деплое; подставляется в index.html и app.js."""
+    env = os.environ.get("BUILD")
+    if env and env.strip():
+        return env.strip()
+    try:
+        return BUILD_FILE.read_text(encoding="utf-8").strip() or "dev"
+    except OSError:
+        return "dev"
+
+
+# index.html и app.js отдаются с подстановкой BUILD_STRING (версионные query
+# и const BUILD); зарегистрированы ДО mount статики
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+def index():
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse(html.replace("BUILD_STRING", build_string()),
+                        headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/app.js", include_in_schema=False)
+def app_js():
+    js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    return Response(js.replace("BUILD_STRING", build_string()),
+                    media_type="application/javascript")
+
+
 # Монтируется ПОСЛЕ api-роутов: /sw.js и /manifest.json лежат в корне (scope '/').
 app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

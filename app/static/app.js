@@ -6,6 +6,8 @@
 const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 const MONTHS_FULL = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+// версия сборки: бэкенд подставляет BUILD_STRING при отдаче файла (env BUILD / app/BUILD)
+const BUILD = 'BUILD_STRING';
 
 function pad(n) { return String(n).padStart(2, '0'); }
 function localDateStr(d) { return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; }
@@ -125,10 +127,34 @@ function app() {
       try {
         const cfg = await this.api('GET', '/api/config');
         this.tz = cfg.tz;
+        this.checkBuild(cfg.build);
       } catch (e) { /* не критично */ }
       if (this.push.permission === 'granted') {
         try { await this.subscribePush(); } catch (e) { console.warn('push:', e); }
       }
+    },
+
+    // самолечение при рассинхроне версий: один раз за сессию (guard в
+    // sessionStorage), без цикла; после reload guard не даёт повториться
+    checkBuild(serverBuild) {
+      try {
+        if (!serverBuild || serverBuild === BUILD) { sessionStorage.removeItem('berus-build-reload'); return; }
+        if (sessionStorage.getItem('berus-build-reload')) return;
+        sessionStorage.setItem('berus-build-reload', '1');
+      } catch (e) { return; }
+      (async () => {
+        try {
+          if ('serviceWorker' in navigator) {
+            const regs = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(regs.map(r => r.unregister()));
+          }
+          if ('caches' in window) {
+            const keys = await caches.keys();
+            await Promise.all(keys.map(k => caches.delete(k)));
+          }
+        } catch (e) { /* всё равно перезагружаемся */ }
+        location.reload();
+      })();
     },
 
     // ------------------------------------------------------------------ тема
@@ -202,7 +228,11 @@ function app() {
 
     // ------------------------------------------------------- оверлеи / назад
     closeOverlay() { Nav.back(); },  // скрытие выполнит popstate
-    swipeStart(e) { this._swipeY = e.touches[0].clientY; this._swipeEl = e.currentTarget; },
+    swipeStart(e) {
+      // центрированная карточка просмотра — без свайпа: крестик/тап по затемнению
+      if (this.sheet && this.sheet.mode === 'view') return;
+      this._swipeY = e.touches[0].clientY; this._swipeEl = e.currentTarget;
+    },
     swipeEnd(e) {
       if (this._swipeY === null) return;
       const dy = e.changedTouches[0].clientY - this._swipeY;
@@ -657,6 +687,15 @@ function app() {
       try {
         await this.api('POST', `/api/items/${it.id}/done`, { done: it.status !== 'done' });
         await this.sync();
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async deleteHistoryItem(it) {
+      if (!confirm(`Удалить «${it.title}»?`)) return;
+      try {
+        await this.api('DELETE', `/api/items/${it.id}`);
+        await this.sync();
+        this.showToast('Удалено');
       } catch (e) { this.showToast(e.message); }
     },
 

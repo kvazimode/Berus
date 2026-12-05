@@ -39,9 +39,9 @@
   </script>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/png" href="/icons/icon-192.png">
-  <link rel="stylesheet" href="/styles.css">
-  <script defer src="/nav.js"></script>
-  <script defer src="/app.js"></script>
+  <link rel="stylesheet" href="/styles.css?v=BUILD_STRING">
+  <script defer src="/nav.js?v=BUILD_STRING"></script>
+  <script defer src="/app.js?v=BUILD_STRING"></script>
   <script defer src="/vendor/alpine.min.js"></script>
 </head>
 <!-- без x-cloak на body: boot-сплэш виден до JS и перекрывает контент до гидрации -->
@@ -277,7 +277,7 @@
   </div>
 
   <!-- ============================ ШТОРКА ЗАДАЧИ/СОБЫТИЯ (view/edit) ============================ -->
-  <div class="overlay" x-show="sheet" @click.self="closeOverlay()" x-cloak>
+  <div class="overlay" x-show="sheet" :class="{centered: sheet && sheet.mode === 'view'}" @click.self="closeOverlay()" x-cloak>
     <div class="sheet" @touchstart="swipeStart($event)" @touchend="swipeEnd($event)">
       <template x-if="sheet">
         <div>
@@ -598,6 +598,8 @@
             <div class="muted small" x-show="taskLists.length > 1" x-text="it.list_title"></div>
           </div>
           <button class="btn small ghost" @click.stop="toggleDone(it)">Вернуть</button>
+          <button class="iconbtn small" x-show="me && (me.id === it.created_by || me.id === it.assigned_to)"
+                  @click.stop="deleteHistoryItem(it)" aria-label="Удалить">✕</button>
         </div>
       </template>
       <div class="empty" x-show="!historyCount">Пока ничего не выполнено</div>

@@ -92,7 +92,7 @@ def main():
            == {"192x192": "any maskable", "512x512": "any maskable"})
         ok("boot-сплэш в index (инлайн-стиль + div)",
            'id="boot-splash"' in r.text and "#boot-splash" in r.text)
-        ok("sw: кэш bumped до v7", "berus-shell-v7" in admin.get("/sw.js").text)
+        ok("sw: кэш bumped до v8", "berus-shell-v8" in admin.get("/sw.js").text)
         ok("alpine вендорен", admin.get("/vendor/alpine.min.js").status_code == 200)
         for icon in ("icon-192.png", "icon-512.png", "badge-96.png"):
             ok(f"иконка {icon}", admin.get(f"/icons/{icon}").status_code == 200)
@@ -490,6 +490,26 @@ def main():
         ok("после patch задача видна папе",
            any(i["id"] == it_other["id"] for i in papa.get("/api/items").json()))
         ok("переназначение на себя без пуша", not SENT)
+
+        print("== v0.4: build-версии шелла ==")
+        build_file = Path(__file__).resolve().parent.parent / "app" / "BUILD"
+        expected = build_file.read_text(encoding="utf-8").strip()
+        ok("config отдаёт build из app/BUILD", admin.get("/api/config").json()["build"] == expected)
+        r = admin.get("/")
+        ok("index: ?v=BUILD подставлен из файла",
+           f"?v={expected}" in r.text and "BUILD_STRING" not in r.text)
+        ok("index: Cache-Control no-cache", "no-cache" in r.headers.get("cache-control", ""))
+        r = admin.get("/app.js")
+        ok("app.js: const BUILD подставлен",
+           f"const BUILD = '{expected}'" in r.text and "BUILD_STRING" not in r.text)
+        ok("app.js: content-type javascript",
+           r.headers["content-type"].startswith("application/javascript"))
+        with mock.patch.dict(os.environ, {"BUILD": "test-build-123"}):
+            ok("env BUILD перекрывает файл",
+               admin.get("/api/config").json()["build"] == "test-build-123")
+            ok("index: ?v= из env", "?v=test-build-123" in admin.get("/").text)
+            ok("app.js: BUILD из env", "const BUILD = 'test-build-123'" in admin.get("/app.js").text)
+        ok("после снятия env — снова файл", admin.get("/api/config").json()["build"] == expected)
 
         print("== синк и выход ==")
         s = papa.get("/api/sync").json()

@@ -388,6 +388,13 @@ input:-webkit-autofill, textarea:-webkit-autofill, select:-webkit-autofill {
 .view-assignee { display: flex; align-items: center; gap: 6px; font-size: 14px; }
 .view-due { font-size: 14px; }
 
+/* карточка просмотра — по центру экрана; EDIT остаётся нижней шторкой
+   (так удобнее с клавиатурой). Свайп-вниз — только у нижних шторок. */
+.overlay.centered { align-items: center; }
+.overlay.centered .sheet { width: min(560px, calc(100% - 32px)); margin: 16px;
+  border-radius: 18px; max-height: 86vh; animation: pop .18s ease-out; }
+@keyframes pop { from { transform: scale(.96); opacity: .6; } to { transform: none; opacity: 1; } }
+
 /* -------------------------------------------------------------- настройки */
 .settings-section { margin-bottom: 24px; }
 .settings-section .section-title { margin-top: 4px; }
