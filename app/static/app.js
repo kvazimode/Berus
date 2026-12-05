@@ -6,6 +6,8 @@
 const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 const MONTHS_FULL = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
 const WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+// лимиты блоков стартового экрана «Главная»
+const HOME_LIMITS = { notes: 3, tasks: 5, events: 3, lists: 4 };
 // версия сборки: бэкенд подставляет BUILD_STRING при отдаче файла (env BUILD / app/BUILD)
 const BUILD = 'BUILD_STRING';
 
@@ -24,7 +26,7 @@ function app() {
     me: null,
     users: [], lists: [], notes: [], items: [], shopping: [],
     tz: '',
-    tab: 'tasks',
+    tab: 'home',
     personFilter: 'all',
     notesExpanded: false,
     calCursor: new Date(),
@@ -59,7 +61,7 @@ function app() {
       // deep-link читаем ДО initRoot: корневой replaceState очищает query
       const params = new URLSearchParams(location.search);
       if (params.get('item')) this.pendingItem = Number(params.get('item'));
-      // корневая запись истории = вкладка «Дела»; deep-link ляжет поверх неё
+      // корневая запись истории = вкладка «Главная»; deep-link ляжет поверх неё
       Nav.initRoot();
 
       // оверлеи: единый источник правды — popstate (Nav)
@@ -73,7 +75,7 @@ function app() {
       Nav.register('settings', { show: () => { this.settingsOpen = true; }, hide: () => { this.settingsOpen = false; } });
       Nav.register('history', { show: () => { this.historyOpen = true; }, hide: () => { this.historyOpen = false; } });
 
-      // вкладка — из состояния истории: назад из календаря/списков → «Дела».
+      // вкладка — из состояния истории: назад из дел/календаря/списков → «Главная».
       // Прямое присваивание (без goTab), чтобы не было ре-ентранса и записей.
       Nav.onTab(t => { this.tab = t; });
 
@@ -244,17 +246,17 @@ function app() {
     openHistory() { this.historyOpen = true; Nav.open('history', null); },
 
     // единственный способ переключения вкладок по таббару:
-    // корень = «Дела», не-«Дела» вкладка — ровно одна запись над корнем
+    // корень = «Главная», не-«Главная» вкладка — ровно одна запись над корнем
     goTab(tab) {
       if (tab === this.tab) return;
-      if (tab === 'tasks') {
+      if (tab === 'home') {
         history.back();  // снимаем запись вкладки; переключение сделает onPop
-      } else if (this.tab === 'tasks') {
+      } else if (this.tab === 'home') {
         Nav.setTab(tab);
         history.pushState(Nav.currentState(), '', location.pathname);
         this.tab = tab;
       } else {
-        // calendar <-> shopping: запись не плодим
+        // tasks <-> calendar <-> shopping: запись не плодим
         Nav.setTab(tab);
         history.replaceState(Nav.currentState(), '', location.pathname);
         this.tab = tab;
@@ -277,8 +279,8 @@ function app() {
     async doLogout() {
       try { await this.api('POST', '/api/logout'); } catch (e) { /* всё равно выходим */ }
       this.settingsOpen = false;
-      Nav.initRoot();  // после выхода корень — «Дела»
-      this.tab = 'tasks';
+      Nav.initRoot();  // после выхода корень — «Главная»
+      this.tab = 'home';
       this.me = null;
       this.users = []; this.lists = []; this.notes = []; this.items = []; this.shopping = [];
     },
@@ -401,7 +403,7 @@ function app() {
     get taskLists() { return this.lists.filter(l => l.type === 'tasks'); },
     get shopLists() { return this.lists.filter(l => l.type === 'shopping'); },
     get activeShopList() { return this.shopLists.find(l => l.id === this.shopListId) || null; },
-    get shownNotes() { return this.notesExpanded ? this.notes : this.notes.slice(0, 3); },
+    get shownNotes() { return this.notesExpanded ? this.notes : this.notes.slice(0, HOME_LIMITS.notes); },
     get assignableUsers() { return this.users.filter(u => u.assignable); },
     get sheetAssigneeOptions() {
       const base = this.assignableUsers;
@@ -449,6 +451,29 @@ function app() {
     },
 
     get feedCount() { return this.feedSections.reduce((n, s) => n + s.items.length, 0); },
+
+    // ---------------------------------------------------------------- главная
+    // открытые дела: сначала со сроком (по возрастанию), затем без срока
+    get homeTasks() {
+      return this.items
+        .filter(it => it.kind === 'task' && it.status === 'open')
+        .sort((a, b) => (a.due_at ? 0 : 1) - (b.due_at ? 0 : 1)
+          || String(a.due_at || '').localeCompare(String(b.due_at || '')) || a.id - b.id)
+        .slice(0, HOME_LIMITS.tasks);
+    },
+    // предстоящие события: весь день — по дате, точные — по моменту времени
+    get homeEvents() {
+      return this.items
+        .filter(it => it.kind === 'event' && it.due_at && (
+          it.is_all_day ? localDateStr(new Date(it.due_at)) >= localDateStr(this.now)
+                        : new Date(it.due_at) >= this.now))
+        .sort((a, b) => String(a.due_at).localeCompare(String(b.due_at)) || a.id - b.id)
+        .slice(0, HOME_LIMITS.events);
+    },
+    get homeLists() { return this.shopLists.slice(0, HOME_LIMITS.lists); },
+    shopOpenCount(listId) {
+      return this.shopping.filter(it => it.list_id === listId && it.status !== 'done').length;
+    },
 
     // история выполненных: только задачи со статусом done (без покупок/событий);
     // журнал не ведём — это срез текущего состояния items
@@ -700,6 +725,12 @@ function app() {
     },
 
     // ---------------------------------------------------------- быстрое добавление
+    // FAB учитывает вкладку: «Главная»/«Дела» — задача, календарь — событие
+    openQuickAddContext() {
+      if (this.tab === 'calendar') this.openQuickAdd(this.selectedDay || localDateStr(new Date()), 'event');
+      else this.openQuickAdd();
+    },
+
     openQuickAdd(dateStr, kind = 'task') {
       const assigned = (this.me && this.me.assignable) ? this.me.id : null;
       const mine = assigned !== null && assigned === this.me.id;

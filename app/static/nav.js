@@ -1,15 +1,15 @@
 /* Берусь — менеджер оверлеев поверх History API (без роутер-библиотек).
    Единый источник правды: фактическое скрытие/показ делает только popstate.
    Открытие -> pushState; закрытие по UI -> history.back().
-   Табы: корень = «Дела»; не-«Дела» вкладка — ровно одна запись над корнем,
-   назад из календаря/списков возвращает на «Дела» (через onTab). */
+   Табы: корень = «Главная»; не-«Главная» вкладка — ровно одна запись над корнем,
+   назад из дел/календаря/списков возвращает на «Главную» (через onTab). */
 'use strict';
 
 window.Nav = (function () {
   const handlers = {};   // key -> { show(payload), hide() }
   const payloads = {};   // key -> последний payload (для возврата вперёд)
   let stack = [];        // ключи открытых оверлеев, снизу вверх
-  let currentTab = 'tasks';
+  let currentTab = 'home';
   let tabFn = null;      // колбэк смены вкладки из popstate
 
   function currentState() { return { berus: { keys: stack.slice() }, tab: currentTab }; }
@@ -20,8 +20,8 @@ window.Nav = (function () {
   // корневая запись при старте (deep-link ложится поверх неё)
   function initRoot() {
     stack = [];
-    currentTab = 'tasks';
-    history.replaceState({ berus: { keys: [] }, tab: 'tasks' }, '', cleanUrl());
+    currentTab = 'home';
+    history.replaceState({ berus: { keys: [] }, tab: 'home' }, '', cleanUrl());
   }
 
   function setTab(tab) { currentTab = tab; }
@@ -58,8 +58,8 @@ window.Nav = (function () {
       stack.push(k);
       if (handlers[k]) handlers[k].show(payloads[k]);
     }
-    // вкладка — из состояния записи (корень всегда «Дела»)
-    const tab = (e.state && e.state.tab) || 'tasks';
+    // вкладка — из состояния записи (корень всегда «Главная»)
+    const tab = (e.state && e.state.tab) || 'home';
     currentTab = tab;
     if (tabFn) tabFn(tab);
     // на корне (desired пуст) ничего не перехватываем — назад не запираем

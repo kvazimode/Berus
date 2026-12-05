@@ -94,8 +94,8 @@
 
     <main class="content">
 
-      <!-- ============================ ДЕЛА ============================ -->
-      <section x-show="tab === 'tasks'">
+      <!-- ============================ ГЛАВНАЯ ============================ -->
+      <section x-show="tab === 'home'">
         <div class="notes-block">
           <div class="notes-head">
             <span class="section-title">Записки</span>
@@ -112,12 +112,76 @@
               </div>
             </template>
           </div>
-          <button class="linkbtn" x-show="notes.length > 3 && !notesExpanded"
-                  @click="notesExpanded = true" x-text="'ещё ' + (notes.length - 3)"></button>
-          <button class="linkbtn" x-show="notesExpanded && notes.length > 3"
+          <button class="linkbtn" x-show="notes.length > HOME_LIMITS.notes && !notesExpanded"
+                  @click="notesExpanded = true" x-text="'ещё ' + (notes.length - HOME_LIMITS.notes)"></button>
+          <button class="linkbtn" x-show="notesExpanded && notes.length > HOME_LIMITS.notes"
                   @click="notesExpanded = false">свернуть</button>
         </div>
 
+        <div class="block-head">
+          <span class="section-title">Дела</span>
+          <button class="linkbtn" @click="goTab('tasks')">все →</button>
+        </div>
+        <template x-for="it in homeTasks" :key="it.id">
+          <div class="item-row" @click="openItem(it)">
+            <input type="checkbox" class="check" :checked="it.status === 'done'"
+                   @click.stop="toggleDone(it)" :aria-label="'Выполнить: ' + it.title">
+            <div class="item-main">
+              <div class="item-title" x-text="it.title"></div>
+              <div class="item-meta">
+                <span x-show="it.due_at" x-text="fmtDue(it)"></span>
+                <span class="repeat-mark" x-show="it.repeat !== 'none'" title="Повторяется">↻</span>
+                <span x-show="it.visibility !== 'everyone'" title="Ограниченная видимость">🔒</span>
+                <span class="assignee" x-show="it.assigned_to">
+                  <span class="dot" :style="`background:${it.assigned_to_color || '#9ca3af'}`"></span>
+                  <span x-text="it.assigned_to_name"></span>
+                </span>
+                <span class="assignee none" x-show="!it.assigned_to">без исполнителя</span>
+              </div>
+            </div>
+          </div>
+        </template>
+        <div class="empty" x-show="!homeTasks.length">Нет открытых дел</div>
+
+        <div class="block-head">
+          <span class="section-title">События</span>
+          <button class="linkbtn" @click="goTab('calendar')">все →</button>
+        </div>
+        <template x-for="it in homeEvents" :key="it.id">
+          <div class="item-row" @click="openItem(it)">
+            <span class="event-mark">📅</span>
+            <div class="item-main">
+              <div class="item-title" x-text="it.title"></div>
+              <div class="item-meta">
+                <span x-text="fmtDue(it)"></span>
+                <span class="repeat-mark" x-show="it.repeat !== 'none'" title="Повторяется">↻</span>
+                <span x-show="it.visibility !== 'everyone'" title="Ограниченная видимость">🔒</span>
+              </div>
+            </div>
+          </div>
+        </template>
+        <div class="empty" x-show="!homeEvents.length">Нет предстоящих событий</div>
+
+        <div class="block-head">
+          <span class="section-title">Списки</span>
+          <button class="linkbtn" @click="goTab('shopping')">все →</button>
+        </div>
+        <template x-for="l in homeLists" :key="l.id">
+          <div class="item-row" @click="shopListId = l.id; goTab('shopping')">
+            <div class="item-main">
+              <div class="item-title">
+                <span x-text="l.title"></span>
+                <span x-show="l.visibility !== 'everyone'" title="Ограниченная видимость">🔒</span>
+              </div>
+            </div>
+            <span class="badge" x-text="shopOpenCount(l.id)"></span>
+          </div>
+        </template>
+        <div class="empty" x-show="!homeLists.length">Нет списков</div>
+      </section>
+
+      <!-- ============================ ДЕЛА ============================ -->
+      <section x-show="tab === 'tasks'">
         <div class="chips-row">
           <button class="chip" :class="{active: personFilter === 'all'}" @click="personFilter = 'all'">Все</button>
           <button class="chip" :class="{active: personFilter === 'mine'}" @click="personFilter = 'mine'">Мои</button>
@@ -257,9 +321,13 @@
       </section>
     </main>
 
-    <button class="fab" x-show="tab !== 'shopping'" @click="openQuickAdd()" aria-label="Добавить">＋</button>
+    <button class="fab" x-show="tab !== 'shopping'" @click="openQuickAddContext()" aria-label="Добавить">＋</button>
 
     <nav class="tabbar">
+      <button :class="{active: tab === 'home'}" @click="goTab('home')">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        <span>Главная</span>
+      </button>
       <button :class="{active: tab === 'tasks'}" @click="goTab('tasks')">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
         <span>Дела</span>

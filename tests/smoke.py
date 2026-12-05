@@ -87,23 +87,23 @@ def main():
         ok("manifest display standalone, scope /", mf["display"] == "standalone" and mf["scope"] == "/")
         ok("manifest: тёмный нативный сплэш",
            mf["background_color"] == "#12141c" and mf["theme_color"] == "#12141c")
-        ok("manifest: icons 192/512 any + отдельные maskable",
+        ok("manifest: icons 192/512 v2 any maskable",
            {(i["src"], i["sizes"], i["purpose"]) for i in mf["icons"]}
-           == {("/icons/icon-192.png", "192x192", "any"),
-               ("/icons/icon-512.png", "512x512", "any"),
-               ("/icons/icon-maskable-192.png", "192x192", "maskable"),
-               ("/icons/icon-maskable-512.png", "512x512", "maskable")})
+           == {("/icons/icon-192-v2.png", "192x192", "any maskable"),
+               ("/icons/icon-512-v2.png", "512x512", "any maskable")})
         ok("boot-сплэш в index (инлайн-стиль + div)",
            'id="boot-splash"' in r.text and "#boot-splash" in r.text)
         ok("index: лого/boot-сплэш на full-bleed maskable-иконке",
            r.text.count("/icons/icon-maskable-192.png") == 4)
         swt = admin.get("/sw.js").text
-        ok("sw: кэш bumped до v9", "berus-shell-v9" in swt)
+        ok("sw: кэш bumped до v10", "berus-shell-v10" in swt)
+        ok("sw: v2-иконки в прекэше",
+           "'/icons/icon-192-v2.png'" in swt and "'/icons/icon-512-v2.png'" in swt)
         ok("sw: ядро stale-while-revalidate", "function swr(" in swt)
         ok("sw: sw.js/manifest.json no-cache", "const NO_CACHE = ['/sw.js', '/manifest.json']" in swt)
         ok("alpine вендорен", admin.get("/vendor/alpine.min.js").status_code == 200)
-        for icon in ("icon-192.png", "icon-512.png", "icon-maskable-192.png",
-                     "icon-maskable-512.png", "badge-96.png"):
+        for icon in ("icon-192.png", "icon-512.png", "icon-192-v2.png", "icon-512-v2.png",
+                     "icon-maskable-192.png", "icon-maskable-512.png", "badge-96.png"):
             ok(f"иконка {icon}", admin.get(f"/icons/{icon}").status_code == 200)
         ok("health", admin.get("/api/health").json()["ok"] is True)
 
