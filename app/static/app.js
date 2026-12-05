@@ -1,5 +1,6 @@
 /* Берусь — клиент без сборки: чистый JS + Alpine.js (вендорен локально).
-   Синхронизация: поллинг /api/sync раз в 30 сек + рефетч при возврате в приложение. */
+   Синхронизация: поллинг /api/sync раз в 30 сек + рефетч при возврате.
+   Оверлеи и «назад» — через Nav (History API), тема — через data-theme. */
 'use strict';
 
 const MONTHS_SHORT = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
@@ -30,6 +31,7 @@ function app() {
     shopNewTitle: '',
     sheet: null, quick: null, noteSheet: null, listSheet: null,
     settingsOpen: false,
+    themeMode: 'system',
     loginForm: { login: '', password: '', error: '', busy: false },
     pwForm: { old: '', new: '' },
     userForm: { name: '', login: '', password: '' },
@@ -41,12 +43,44 @@ function app() {
     weekdayNames: WEEKDAYS,
     pendingItem: null,
     _toastTimer: null,
+    _mq: null,
+    _swipeY: null,
+    _swipeEl: null,
 
     // ------------------------------------------------------------------ init
     async init() {
       this.calCursor = new Date();
       this.calCursor.setDate(1);
       this.push.permission = ('Notification' in window) ? Notification.permission : 'unsupported';
+
+      // корневая запись истории; deep-link ляжет поверх неё
+      Nav.initRoot();
+      const params = new URLSearchParams(location.search);
+      if (params.get('item')) this.pendingItem = Number(params.get('item'));
+
+      // оверлеи: единый источник правды — popstate (Nav)
+      Nav.register('item', {
+        show: p => { this.sheet = this.buildSheet(p); },
+        hide: () => { this.sheet = null; },
+      });
+      Nav.register('quick', { show: p => { this.quick = p; }, hide: () => { this.quick = null; } });
+      Nav.register('note', { show: p => { this.noteSheet = p; }, hide: () => { this.noteSheet = null; } });
+      Nav.register('list', { show: p => { this.listSheet = p; }, hide: () => { this.listSheet = null; } });
+      Nav.register('settings', { show: () => { this.settingsOpen = true; }, hide: () => { this.settingsOpen = false; } });
+
+      // табы — replaceState, чтобы «назад» не листал табы
+      this.$watch('tab', () => Nav.replaceTab());
+
+      // тема
+      this.themeMode = window.__berusThemeMode || 'system';
+      try { this.themeMode = localStorage.getItem('berus-theme') || this.themeMode; } catch (e) {}
+      this._mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+      if (this._mq) {
+        const onMq = () => { if (this.themeMode === 'system') this.applyTheme(); };
+        if (this._mq.addEventListener) this._mq.addEventListener('change', onMq);
+        else this._mq.addListener(onMq);
+      }
+      this.applyTheme();
 
       if ('serviceWorker' in navigator) {
         try { await navigator.serviceWorker.register('/sw.js'); }
@@ -65,12 +99,6 @@ function app() {
         if (this.me && document.visibilityState === 'visible') this.sync();
       }, 30000);
 
-      const params = new URLSearchParams(location.search);
-      if (params.get('item')) {
-        this.pendingItem = Number(params.get('item'));
-        history.replaceState({}, '', '/');
-      }
-
       try {
         const r = await fetch('/api/me', { credentials: 'same-origin' });
         if (r.ok) { this.me = await r.json(); await this.afterLogin(); }
@@ -86,6 +114,19 @@ function app() {
       if (this.push.permission === 'granted') {
         try { await this.subscribePush(); } catch (e) { console.warn('push:', e); }
       }
+    },
+
+    // ------------------------------------------------------------------ тема
+    applyTheme() {
+      const dark = this.themeMode === 'dark' || (this.themeMode === 'system' && this._mq && this._mq.matches);
+      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+      const meta = document.getElementById('meta-theme');
+      if (meta) meta.setAttribute('content', dark ? '#12141c' : '#4f46e5');
+    },
+    setTheme(mode) {
+      this.themeMode = mode;
+      try { localStorage.setItem('berus-theme', mode); } catch (e) {}
+      this.applyTheme();
     },
 
     // ------------------------------------------------------------------- api
@@ -144,6 +185,18 @@ function app() {
       this._toastTimer = setTimeout(() => { this.toast = null; }, 3000);
     },
 
+    // ------------------------------------------------------- оверлеи / назад
+    closeOverlay() { Nav.back(); },  // скрытие выполнит popstate
+    swipeStart(e) { this._swipeY = e.touches[0].clientY; this._swipeEl = e.currentTarget; },
+    swipeEnd(e) {
+      if (this._swipeY === null) return;
+      const dy = e.changedTouches[0].clientY - this._swipeY;
+      const el = this._swipeEl;
+      this._swipeY = null; this._swipeEl = null;
+      if (dy > 70 && el && el.scrollTop <= 0) this.closeOverlay();
+    },
+    openSettings() { this.settingsOpen = true; Nav.open('settings', null); },
+
     // ------------------------------------------------------------------ вход
     async doLogin() {
       this.loginForm.busy = true; this.loginForm.error = '';
@@ -159,7 +212,8 @@ function app() {
 
     async doLogout() {
       try { await this.api('POST', '/api/logout'); } catch (e) { /* всё равно выходим */ }
-      this.me = null; this.settingsOpen = false;
+      Nav.back();
+      this.me = null;
       this.users = []; this.lists = []; this.notes = []; this.items = []; this.shopping = [];
     },
 
@@ -189,6 +243,13 @@ function app() {
         await this.api('POST', `/api/users/${u.id}/password`, { password: this.resetPassword });
         this.resetUserId = null; this.resetPassword = '';
         this.showToast(`Пароль для ${u.name} сброшен`);
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async toggleAssignable(u) {
+      try {
+        await this.api('PATCH', `/api/users/${u.id}`, { assignable: !u.assignable });
+        await this.sync();
       } catch (e) { this.showToast(e.message); }
     },
 
@@ -275,6 +336,21 @@ function app() {
     get shopLists() { return this.lists.filter(l => l.type === 'shopping'); },
     get activeShopList() { return this.shopLists.find(l => l.id === this.shopListId) || null; },
     get shownNotes() { return this.notesExpanded ? this.notes : this.notes.slice(0, 3); },
+    get assignableUsers() { return this.users.filter(u => u.assignable); },
+    get sheetAssigneeOptions() {
+      const base = this.assignableUsers;
+      // существующий исполнитель, скрытый флагом, остаётся видимым в шторке
+      if (this.sheet && this.sheet.assigned_to != null && !base.some(u => u.id === this.sheet.assigned_to)) {
+        const u = this.users.find(x => x.id === this.sheet.assigned_to);
+        if (u) return base.concat([u]);
+      }
+      return base;
+    },
+    get sheetCanEdit() {
+      if (!this.sheet || !this.me) return false;
+      if (this.sheet.list_type === 'shopping') return true;
+      return this.me.id === this.sheet.created_by || this.me.id === this.sheet.assigned_to;
+    },
 
     personMatch(it) {
       if (!this.me) return false;
@@ -358,7 +434,7 @@ function app() {
     get shopDoneCount() { return this.shopItems.filter(it => it.status === 'done').length; },
     get shopCountText() {
       const total = this.shopItems.length;
-      return total ? `${total - this.shopDoneCount} из ${total} осталось купить` : '';
+      return total ? `${total - this.shopDoneCount} из ${total} осталось` : '';
     },
 
     isPastEvent(it) {
@@ -418,14 +494,15 @@ function app() {
     selectDay(ds) { this.selectedDay = this.selectedDay === ds ? null : ds; },
 
     // ------------------------------------------------------------ шторка задачи
-    openItem(it) {
+    buildSheet(it) {
       const due = it.due_at ? new Date(it.due_at) : null;
       const offset = it.remind_offset_min;
       const presets = ['0', '15', '60', '1440'];
-      this.sheet = {
+      return {
         id: it.id, kind: it.kind, title: it.title, description: it.description || '',
         assigned_to: it.assigned_to, visibility: it.visibility,
         shared_with: [...(it.shared_with || [])], list_id: it.list_id,
+        created_by: it.created_by, list_type: it.list_type,
         due_date: due ? localDateStr(due) : '',
         due_time: due ? `${pad(due.getHours())}:${pad(due.getMinutes())}` : '',
         is_all_day: !!it.is_all_day,
@@ -436,6 +513,10 @@ function app() {
         status: it.status, done_by_name: it.done_by_name, done_at: it.done_at,
         busy: false,
       };
+    },
+    openItem(it) {
+      this.sheet = this.buildSheet(it);
+      Nav.open('item', it, '/?item=' + it.id);
     },
 
     composeDue(form) {
@@ -469,7 +550,7 @@ function app() {
           remind_offset_min: this.remindOffset(s), repeat: s.repeat,
           repeat_weekdays: s.repeat_weekdays,
         });
-        this.sheet = null;
+        Nav.back();
         await this.sync();
         this.showToast('Сохранено');
       } catch (e) { this.showToast(e.message); }
@@ -481,7 +562,7 @@ function app() {
       if (!confirm(`Удалить «${s.title}»?`)) return;
       try {
         await this.api('DELETE', `/api/items/${s.id}`);
-        this.sheet = null;
+        Nav.back();
         await this.sync();
         this.showToast('Удалено');
       } catch (e) { this.showToast(e.message); }
@@ -490,7 +571,7 @@ function app() {
     async takeItem() {
       try {
         await this.api('POST', `/api/items/${this.sheet.id}/take`);
-        this.sheet = null;
+        Nav.back();
         await this.sync();
         this.showToast('Вы взялись за задачу');
       } catch (e) { this.showToast(e.message); }
@@ -499,7 +580,7 @@ function app() {
     async doneFromSheet(done) {
       try {
         await this.api('POST', `/api/items/${this.sheet.id}/done`, { done });
-        this.sheet = null;
+        Nav.back();
         await this.sync();
         this.showToast(done ? 'Выполнено' : 'Возвращено в работу');
       } catch (e) { this.showToast(e.message); }
@@ -515,12 +596,14 @@ function app() {
     // ---------------------------------------------------------- быстрое добавление
     openQuickAdd(dateStr) {
       this.quick = {
-        title: '', kind: 'task', assigned_to: this.me.id,
+        title: '', kind: 'task', description: '', showDesc: false,
+        assigned_to: (this.me && this.me.assignable) ? this.me.id : null,
         visibility: 'everyone', shared_with: [],
         list_id: this.taskLists.length ? this.taskLists[0].id : null,
         due_date: dateStr || '', due_time: dateStr ? '09:00' : '',
         is_all_day: false, remind: '60', remind_custom_min: 60, busy: false,
       };
+      Nav.open('quick', this.quick);
     },
 
     async saveQuick() {
@@ -529,12 +612,13 @@ function app() {
       q.busy = true;
       try {
         await this.api('POST', '/api/items', {
-          title: q.title, kind: q.kind, assigned_to: q.assigned_to,
+          title: q.title, kind: q.kind, description: q.description,
+          assigned_to: q.assigned_to,
           visibility: q.visibility, shared_with: q.shared_with, list_id: q.list_id,
           due_at: this.composeDue(q), is_all_day: q.is_all_day,
           remind_offset_min: this.remindOffset(q),
         });
-        this.quick = null;
+        Nav.back();
         await this.sync();
         this.showToast('Добавлено');
       } catch (e) { this.showToast(e.message); }
@@ -552,6 +636,7 @@ function app() {
         updated_by_name: n ? n.updated_by_name : null,
         updated_at: n ? n.updated_at : null,
       };
+      Nav.open('note', this.noteSheet);
     },
 
     async saveNote() {
@@ -564,7 +649,7 @@ function app() {
         };
         if (n.id) await this.api('PATCH', `/api/notes/${n.id}`, payload);
         else await this.api('POST', '/api/notes', payload);
-        this.noteSheet = null;
+        Nav.back();
         await this.sync();
         this.showToast('Записка сохранена');
       } catch (e) { this.showToast(e.message); }
@@ -574,7 +659,7 @@ function app() {
       if (!confirm('Удалить записку?')) return;
       try {
         await this.api('DELETE', `/api/notes/${this.noteSheet.id}`);
-        this.noteSheet = null;
+        Nav.back();
         await this.sync();
         this.showToast('Записка удалена');
       } catch (e) { this.showToast(e.message); }
@@ -589,6 +674,7 @@ function app() {
         visibility: l ? l.visibility : 'everyone',
         shared_with: l ? [...(l.shared_with || [])] : [],
       };
+      Nav.open('list', this.listSheet);
     },
 
     async saveList() {
@@ -598,7 +684,7 @@ function app() {
         const payload = { title: l.title, visibility: l.visibility, shared_with: l.shared_with };
         if (l.id) await this.api('PATCH', `/api/lists/${l.id}`, payload);
         else await this.api('POST', '/api/lists', { ...payload, type: l.type });
-        this.listSheet = null;
+        Nav.back();
         await this.sync();
         this.showToast('Список сохранён');
       } catch (e) { this.showToast(e.message); }
@@ -609,13 +695,13 @@ function app() {
       if (!confirm(`Удалить список «${l.title}» вместе со всеми пунктами?`)) return;
       try {
         await this.api('DELETE', `/api/lists/${l.id}`);
-        this.listSheet = null;
+        Nav.back();
         await this.sync();
         this.showToast('Список удалён');
       } catch (e) { this.showToast(e.message); }
     },
 
-    // ------------------------------------------------------------------ покупки
+    // ------------------------------------------------------------------ списки (покупки)
     async addShopItem() {
       const title = this.shopNewTitle.trim();
       if (!title || !this.shopListId) return;
@@ -635,11 +721,11 @@ function app() {
     },
 
     async clearShopDone() {
-      if (!confirm(`Убрать купленное (${this.shopDoneCount})?`)) return;
+      if (!confirm(`Убрать отмеченное (${this.shopDoneCount})?`)) return;
       try {
         await this.api('DELETE', `/api/lists/${this.shopListId}/items/done`);
         await this.sync();
-        this.showToast('Купленное убрано');
+        this.showToast('Отмеченное убрано');
       } catch (e) { this.showToast(e.message); }
     },
   };

@@ -1,12 +1,13 @@
 /* Берусь — Service Worker: app-shell, Web Push, кнопка «Берусь». */
 'use strict';
 
-const CACHE = 'berus-shell-v1';
+const CACHE = 'berus-shell-v2';
 const SHELL = [
   '/',
   '/index.html',
   '/styles.css',
   '/app.js',
+  '/nav.js',
   '/manifest.json',
   '/vendor/alpine.min.js',
   '/icons/icon-192.png',
@@ -57,7 +58,7 @@ self.addEventListener('fetch', event => {
 self.addEventListener('push', event => {
   let p = {};
   try { p = event.data.json(); }
-  catch (_) { p = { title: 'Берусь', body: event.data ? event.data.text() : '' }; }
+  catch (_) { p = { title: 'Берусь!', body: event.data ? event.data.text() : '' }; }
 
   const options = {
     body: p.body || '',
@@ -69,7 +70,7 @@ self.addEventListener('push', event => {
   };
   // Кнопка ровно одна — «Берусь», только для задач без исполнителя
   if (p.take) options.actions = [{ action: 'take', title: 'Берусь' }];
-  event.waitUntil(self.registration.showNotification(p.title || 'Берусь', options));
+  event.waitUntil(self.registration.showNotification(p.title || 'Берусь!', options));
 });
 
 self.addEventListener('notificationclick', event => {

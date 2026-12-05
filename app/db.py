@@ -163,6 +163,12 @@ MIGRATIONS: list[tuple[int, str]] = [
         updated_at TEXT NOT NULL
     );
     """),
+    (2, """
+    -- v0.2: флаг «предлагать как исполнителя». Бутстрап-админ (первый user)
+    -- технический и не предлагается в чипсах исполнителей.
+    ALTER TABLE users ADD COLUMN assignable INTEGER NOT NULL DEFAULT 1;
+    UPDATE users SET assignable=0 WHERE id=(SELECT MIN(id) FROM users);
+    """),
 ]
 
 
@@ -186,8 +192,8 @@ def seed() -> None:
             return
         password = ADMIN_PASSWORD or secrets.token_urlsafe(9)
         cur = con.execute(
-            "INSERT INTO users(name, login, pass_hash, color, is_admin, created_at)"
-            " VALUES(?,?,?,?,1,?)",
+            "INSERT INTO users(name, login, pass_hash, color, is_admin, assignable, created_at)"
+            " VALUES(?,?,?,?,1,0,?)",
             ("Админ", ADMIN_LOGIN, auth.hash_password(password), USER_COLORS[3], now_iso()),
         )
         admin_id = cur.lastrowid
@@ -215,7 +221,8 @@ def all_users(con: sqlite3.Connection) -> list[dict]:
 
 def public_user(u: dict, with_login: bool = False) -> dict:
     out = {"id": u["id"], "name": u["name"], "color": u["color"],
-           "is_admin": bool(u["is_admin"])}
+           "is_admin": bool(u["is_admin"]),
+           "assignable": bool(u.get("assignable", 1))}
     if with_login:
         out["login"] = u["login"]
     return out

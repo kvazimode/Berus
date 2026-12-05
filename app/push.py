@@ -175,7 +175,7 @@ def notify_unassigned(item: dict, actor: dict, users: list[dict]) -> None:
         return
     recipients = [u["id"] for u in acl.viewers(item, users) if u["id"] != actor["id"]]
     send_to_users(recipients, make_payload(
-        "Берусь",
+        "Берусь!",
         f"Новая задача без исполнителя: „{item['title']}“. Возьмётесь?",
         item["id"], take=True, tag=f"take-{item['id']}",
     ))
@@ -212,7 +212,7 @@ def notify_taken(item: dict, actor: dict) -> None:
     if not _is_pushable_task(item) or item["created_by"] == actor["id"]:
         return
     send_to_users([item["created_by"]], make_payload(
-        "Берусь", f"{actor['name']} взял(а): {item['title']}",
+        "Берусь!", f"{actor['name']} взял(а): {item['title']}",
         item["id"], tag=f"item-{item['id']}"))
 
 
@@ -222,6 +222,6 @@ def notify_test(user: dict) -> int:
         subs = [dict(r) for r in con.execute(
             "SELECT * FROM push_subs WHERE user_id=?", (user["id"],))]
     for sub in subs:
-        _deliver(sub, make_payload("Берусь", "Тестовое уведомление — всё работает!",
+        _deliver(sub, make_payload("Берусь!", "Тестовое уведомление — всё работает!",
                                    tag="berus-test"))
     return len(subs)

@@ -94,6 +94,15 @@ def get_item_or_404(con, item_id: int, user: dict) -> dict:
     return dict(row)
 
 
+def can_edit_item(user: dict, item: dict) -> bool:
+    """v0.2: задачи/события из списков дел правит/удаляет/выполняет только
+    автор+исполнитель (прочие видящие — чтение, но take доступен всем).
+    Покупки остаются коллаборативными (любой видящий)."""
+    if item.get("list_type") == "shopping":
+        return True
+    return user["id"] in (item["created_by"], item["assigned_to"])
+
+
 def get_note_or_404(con, note_id: int, user: dict) -> dict:
     row = con.execute("SELECT * FROM notes WHERE id=?", (note_id,)).fetchone()
     if row is None or not acl.can_view(user, dict(row)):
@@ -132,6 +141,10 @@ class UserIn(BaseModel):
 
 class PasswordIn(BaseModel):
     password: str
+
+
+class UserPatch(BaseModel):
+    assignable: bool | None = None
 
 
 class MyPasswordIn(BaseModel):
@@ -293,6 +306,21 @@ def reset_password(user_id: int, body: PasswordIn,
         if not cur.rowcount:
             raise HTTPException(404, "Пользователь не найден")
     return {"ok": True}
+
+
+@app.patch("/api/users/{user_id}")
+def patch_user(user_id: int, body: UserPatch, admin: dict = Depends(auth.admin_user)):
+    """v0.2: переключатель «предлагать как исполнителя» (users.assignable)."""
+    data = body.model_dump(exclude_unset=True)
+    with db.db() as con:
+        row = con.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Пользователь не найден")
+        if "assignable" in data:
+            con.execute("UPDATE users SET assignable=? WHERE id=?",
+                        (int(bool(data["assignable"])), user_id))
+        updated = con.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+    return db.public_user(dict(updated), with_login=True)
 
 
 # ---------------------------------------------------------------------- пуш
@@ -479,7 +507,9 @@ def patch_item(item_id: int, body: ItemPatch, bg: BackgroundTasks,
     data = body.model_dump(exclude_unset=True)
     with db.db() as con:
         users = db.all_users(con)
-        item = get_item_or_404(con, item_id, user)  # правит любой, кто видит
+        item = get_item_or_404(con, item_id, user)
+        if not can_edit_item(user, item):
+            raise HTTPException(403, "Редактировать может только автор или исполнитель")
         shopping = item["list_type"] == "shopping"
         old_assigned = item["assigned_to"]
         old_remind = item["remind_at"]
@@ -556,7 +586,9 @@ def patch_item(item_id: int, body: ItemPatch, bg: BackgroundTasks,
 @app.delete("/api/items/{item_id}")
 def delete_item(item_id: int, user: dict = Depends(auth.current_user)):
     with db.db() as con:
-        get_item_or_404(con, item_id, user)
+        item = get_item_or_404(con, item_id, user)
+        if not can_edit_item(user, item):
+            raise HTTPException(403, "Удалять может только автор или исполнитель")
         con.execute("DELETE FROM items WHERE id=?", (item_id,))
     return {"ok": True}
 
@@ -585,6 +617,8 @@ def done_item(item_id: int, body: DoneIn, bg: BackgroundTasks,
         item = get_item_or_404(con, item_id, user)
         if item["kind"] != "task":
             raise HTTPException(400, "События не закрываются")
+        if not can_edit_item(user, item):
+            raise HTTPException(403, "Выполнять может только автор или исполнитель")
         now = db.now_iso()
         if body.done:
             if item["repeat"] != "none" and item["due_at"] \

@@ -83,7 +83,7 @@ def main():
         ok("sw.js отдаётся, кнопка «Берусь» на месте",
            admin.get("/sw.js").status_code == 200 and "Берусь" in admin.get("/sw.js").text)
         mf = admin.get("/manifest.json").json()
-        ok("manifest name/short_name = Берусь", mf["name"] == "Берусь" and mf["short_name"] == "Берусь")
+        ok("manifest name/short_name = Берусь!", mf["name"] == "Берусь!" and mf["short_name"] == "Берусь!")
         ok("manifest display standalone, scope /", mf["display"] == "standalone" and mf["scope"] == "/")
         ok("alpine вендорен", admin.get("/vendor/alpine.min.js").status_code == 200)
         for icon in ("icon-192.png", "icon-512.png", "badge-96.png"):
@@ -250,21 +250,21 @@ def main():
         t_weekly = mama.post("/api/items", json={"title": "Мусор", "due_at": db.iso(last_mon),
                                                  "repeat": "weekly", "repeat_weekdays": [0],
                                                  "remind_offset_min": None}).json()
-        r = papa.post(f"/api/items/{t_weekly['id']}/done", json={"done": True}).json()
+        r = mama.post(f"/api/items/{t_weekly['id']}/done", json={"done": True}).json()
         nxt = db.parse_iso(r["due_at"]).astimezone(db.family_tz())
         ok("weekly переехал на понедельник в будущем", nxt.weekday() == 0 and r["due_at"] > db.now_iso())
         # monthly: якорь 31 не сползает (31 дек -> 31 янв -> 28 фев -> 31 мар)
         t_month = mama.post("/api/items", json={"title": "31-го", "due_at": "2026-12-31T09:00:00Z",
                                                 "repeat": "monthly", "remind_offset_min": None}).json()
-        r1 = papa.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
-        r2 = papa.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
-        r3 = papa.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
+        r1 = mama.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
+        r2 = mama.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
+        r3 = mama.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
         ok("monthly 31->31->28->31 (якорь сохранён)",
            r1["due_at"] == "2027-01-31T09:00:00Z" and r2["due_at"] == "2027-02-28T09:00:00Z"
            and r3["due_at"] == "2027-03-31T09:00:00Z")
         # правка названия не сбрасывает якорь
-        papa.patch(f"/api/items/{t_month['id']}", json={"title": "31-го (правка)"})
-        r4 = papa.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
+        mama.patch(f"/api/items/{t_month['id']}", json={"title": "31-го (правка)"})
+        r4 = mama.post(f"/api/items/{t_month['id']}/done", json={"done": True}).json()
         ok("якорь жив после правки", r4["due_at"] == "2027-04-30T09:00:00Z")
 
         print("== приёмка 9: повторяющееся событие переносится само ==")
@@ -343,12 +343,57 @@ def main():
         mama.patch(f"/api/items/{t_re['id']}", json={"title": "Просто правка"})
         ok("обычная правка без пуша", not SENT)
 
-        print("== права: правит/удаляет любой видящий ==")
-        r = papa.patch(f"/api/items/{it_in_priv['id']}", json={"title": "Папа поправил"})
-        ok("видящий редактирует", r.status_code == 200)
-        ok("удаление видящим", papa.delete(f"/api/items/{it_sel['id']}").status_code == 200)
+        print("== права v0.2: автор+исполнитель; прочие видящие — чтение ==")
+        ok("видящий-не-автор не редактирует (403)",
+           papa.patch(f"/api/items/{it_in_priv['id']}", json={"title": "x"}).status_code == 403)
+        ok("видящий-не-автор не удаляет (403)",
+           papa.delete(f"/api/items/{it_sel['id']}").status_code == 403)
+        ok("видящий-не-автор не выполняет (403)",
+           papa.post(f"/api/items/{it_sel['id']}/done", json={"done": True}).status_code == 403)
         ok("невидящий не редактирует (404)",
            admin.patch(f"/api/items/{it_priv['id']}", json={"title": "x"}).status_code == 404)
+        t_assign = mama.post("/api/items", json={"title": "На папу", "assigned_to": u_papa["id"]}).json()
+        ok("исполнитель редактирует",
+           papa.patch(f"/api/items/{t_assign['id']}", json={"description": "опис"}).status_code == 200)
+        ok("исполнитель выполняет",
+           papa.post(f"/api/items/{t_assign['id']}/done", json={"done": True}).status_code == 200)
+        ok("автор редактирует своё",
+           mama.patch(f"/api/items/{it_in_priv['id']}", json={"title": "Мама поправила"}).status_code == 200)
+        t_take = mama.post("/api/items", json={"title": "Свободная"}).json()
+        ok("take доступен видящему-не-автору",
+           papa.post(f"/api/items/{t_take['id']}/take").status_code == 200)
+        shop_it2 = mama.post("/api/items", json={"title": "Сыр", "list_id": shop_list["id"]}).json()
+        ok("покупки коллаборативны: видящий отмечает",
+           papa.post(f"/api/items/{shop_it2['id']}/done", json={"done": True}).status_code == 200)
+
+        print("== v0.2: assignable (скрытый технический админ) ==")
+        ul = admin.get("/api/users").json()
+        admin_u = next(u for u in ul if u["login"] == "admin")
+        ok("бутстрап-админ assignable=false", admin_u["assignable"] is False)
+        ok("обычные пользователи assignable=true",
+           all(u["assignable"] for u in ul if u["login"] != "admin"))
+        r = admin.patch(f"/api/users/{u_mama['id']}", json={"assignable": False})
+        ok("переключатель assignable работает", r.json()["assignable"] is False)
+        admin.patch(f"/api/users/{u_mama['id']}", json={"assignable": True})
+        t_hidden = mama.post("/api/items", json={"title": "На админа", "assigned_to": admin_u["id"]}).json()
+        ok("задача на скрытого исполнителя видна, имя сохранено",
+           any(i["id"] == t_hidden["id"] and i["assigned_to_name"] == "Админ"
+               for i in mama.get("/api/items").json()))
+        ok("не-админ не меняет assignable (403)",
+           papa.patch(f"/api/users/{u_mama['id']}", json={"assignable": False}).status_code == 403)
+
+        print("== v0.2: описание при создании и правке ==")
+        d_it = mama.post("/api/items", json={"title": "С описанием", "description": "строка1\nстрока2"}).json()
+        ok("description сохраняется при создании", d_it["description"] == "строка1\nстрока2")
+        mama.patch(f"/api/items/{d_it['id']}", json={"description": "новое\nописание"})
+        got = next(i for i in mama.get("/api/items").json() if i["id"] == d_it["id"])
+        ok("description переживает правку и переоткрытие", got["description"] == "новое\nописание")
+
+        print("== v0.2: имя «Берусь!» в пушах, кнопка «Берусь» ==")
+        clear()
+        mama.post("/api/items", json={"title": "Имя в пуше"})
+        ok("триггер 2 title=Берусь!", SENT[0][1]["title"] == "Берусь!")
+        ok("кнопка take остаётся (в SW title=Берусь)", SENT[0][1]["take"] is True)
 
         print("== напоминание: пресеты ==")
         t0 = mama.post("/api/items", json={"title": "В момент", "due_at": "2027-06-01T12:00:00Z",
@@ -367,7 +412,7 @@ def main():
         ok("список устройств", len(subs) == 1 and subs[0]["label"] == "papa · Chrome")
         r = papa.post("/api/push/test")
         ok("тестовый пуш отправлен", r.status_code == 200 and r.json()["sent"] == 1)
-        ok("текст тестового пуша", SENT[-1][1]["title"] == "Берусь" and "Тестовое" in SENT[-1][1]["body"])
+        ok("текст тестового пуша", SENT[-1][1]["title"] == "Берусь!" and "Тестовое" in SENT[-1][1]["body"])
         admin.post("/api/users", json={"name": "Кид", "login": "kid", "password": "kid123"})
         kid = TestClient(app)
         login(kid, "kid", "kid123")

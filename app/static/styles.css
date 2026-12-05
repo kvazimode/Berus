@@ -1,19 +1,52 @@
-/* Берусь — мобильный интерфейс, без сборки. */
-:root {
+/* Берусь — мобильный интерфейс, без сборки. Все цвета через CSS-переменные.
+   Темы: :root[data-theme="light"] / [data-theme="dark"]; режим system вычисляет
+   инлайн-скрипт в <head> до первой отрисовки (без FOUC). */
+
+:root, :root[data-theme="light"] {
   --bg: #f2f3f9;
   --card: #ffffff;
   --text: #1c1e26;
   --muted: #6b7280;
   --line: #e3e5ef;
   --accent: #4f46e5;
+  --accent-contrast: #ffffff;
   --accent-soft: #eef2ff;
   --danger: #dc2626;
+  --danger-line: #f0c4c4;
   --warn-bg: #fef3c7;
   --note-bg: #fff8e1;
   --note-line: #f5c542;
-  --radius: 14px;
+  --chip-bg: #e8eaf3;
+  --scrim: rgba(15, 18, 35, .45);
+  --toast-bg: #1f2430;
+  --toast-text: #ffffff;
+  --past-tone: #9ca3af;
   --shadow: 0 1px 3px rgba(20, 22, 40, .08), 0 4px 14px rgba(20, 22, 40, .06);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg: #12141c;
+  --card: #1c1f2a;
+  --text: #e8eaf3;
+  --muted: #a6adbb;
+  --line: #2c3040;
+  --accent: #8b93f8;
+  --accent-contrast: #12141c;
+  --accent-soft: #262a3d;
+  --danger: #f87171;
+  --danger-line: #5b2a2a;
+  --warn-bg: #3a3113;
+  --note-bg: #2a2618;
+  --note-line: #d1a520;
+  --chip-bg: #262a38;
+  --scrim: rgba(0, 0, 0, .62);
+  --toast-bg: #e8eaf3;
+  --toast-text: #12141c;
+  --past-tone: #6b7280;
+  --shadow: 0 1px 3px rgba(0, 0, 0, .5), 0 4px 14px rgba(0, 0, 0, .35);
+  color-scheme: dark;
 }
 
 * { box-sizing: border-box; }
@@ -30,7 +63,7 @@ h1, h2 { margin: 0; }
 button { font: inherit; color: inherit; cursor: pointer; }
 input, select, textarea {
   font: inherit;
-  color: inherit;
+  color: var(--text);
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--line);
@@ -39,7 +72,7 @@ input, select, textarea {
   margin: 4px 0;
 }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
-input:disabled, select:disabled { opacity: .5; }
+input:disabled, select:disabled, textarea:disabled, button:disabled { opacity: .5; }
 input[type="checkbox"] { width: auto; margin: 0; accent-color: var(--accent); }
 textarea { min-height: 72px; resize: vertical; }
 .muted { color: var(--muted); }
@@ -47,20 +80,34 @@ textarea { min-height: 72px; resize: vertical; }
 .error { color: var(--danger); font-size: 13px; margin: 6px 0; }
 .selectable { user-select: text; -webkit-user-select: text; }
 
+/* фикс автозаполнения Chrome в тёмной теме (и вообще под нашу поверхность) */
+input:-webkit-autofill, textarea:-webkit-autofill, select:-webkit-autofill {
+  -webkit-box-shadow: 0 0 0 1000px var(--card) inset;
+  -webkit-text-fill-color: var(--text);
+  caret-color: var(--text);
+  transition: background-color 9999s ease-in-out 0s;
+}
+
+/* скроллбары */
+* { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+
 /* ---------------------------------------------------------------- кнопки */
 .btn {
   border: none;
-  background: #e8eaf3;
+  background: var(--chip-bg);
+  color: var(--text);
   border-radius: 10px;
   padding: 10px 14px;
   font-weight: 500;
 }
-.btn:disabled { opacity: .5; }
-.btn.primary { background: var(--accent); color: #fff; }
+.btn.primary { background: var(--accent); color: var(--accent-contrast); }
 .btn.ghost { background: transparent; }
 .btn.small { padding: 6px 10px; font-size: 13px; }
 .btn.wide { width: 100%; }
-.btn.danger-ghost { background: transparent; color: var(--danger); border: 1px solid #f0c4c4; }
+.btn.danger-ghost { background: transparent; color: var(--danger); border: 1px solid var(--danger-line); }
 .iconbtn {
   background: transparent;
   border: none;
@@ -117,8 +164,9 @@ textarea { min-height: 72px; resize: vertical; }
   max-width: 640px;
   margin: 10px auto 0;
   padding: 12px 14px;
-  border-radius: var(--radius);
+  border-radius: var(--radius, 14px);
   background: var(--accent-soft);
+  color: var(--text);
   font-size: 14px;
 }
 .banner.warn { background: var(--warn-bg); }
@@ -160,10 +208,10 @@ textarea { min-height: 72px; resize: vertical; }
   border-radius: 50%;
   border: none;
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-contrast);
   font-size: 28px;
   line-height: 1;
-  box-shadow: 0 4px 14px rgba(79, 70, 229, .4);
+  box-shadow: var(--shadow);
 }
 
 /* ----------------------------------------------------------------- чипсы */
@@ -173,12 +221,13 @@ textarea { min-height: 72px; resize: vertical; }
   align-items: center;
   gap: 6px;
   border: none;
-  background: #e8eaf3;
+  background: var(--chip-bg);
+  color: var(--text);
   border-radius: 999px;
   padding: 6px 12px;
   font-size: 13.5px;
 }
-.chip.active { background: var(--accent); color: #fff; }
+.chip.active { background: var(--accent); color: var(--accent-contrast); }
 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 
 /* ---------------------------------------------------------------- записки */
@@ -191,6 +240,7 @@ textarea { min-height: 72px; resize: vertical; }
   border-radius: 10px;
   padding: 10px 12px;
   box-shadow: var(--shadow);
+  color: var(--text);
 }
 .note-card.pinned { border-left-color: var(--accent); }
 .note-title { font-weight: 600; font-size: 13.5px; margin-bottom: 2px; }
@@ -219,12 +269,13 @@ textarea { min-height: 72px; resize: vertical; }
   align-items: center;
   gap: 10px;
   background: var(--card);
+  color: var(--text);
   border-radius: 12px;
   padding: 10px 12px;
   margin-bottom: 6px;
   box-shadow: var(--shadow);
 }
-.item-row.done, .item-row.past { opacity: .55; }
+.item-row.done, .item-row.past { opacity: .6; }
 .item-row.done .item-title { text-decoration: line-through; }
 .check { width: 22px; height: 22px; flex-shrink: 0; }
 .event-mark { font-size: 18px; flex-shrink: 0; }
@@ -255,6 +306,7 @@ textarea { min-height: 72px; resize: vertical; }
   aspect-ratio: 1;
   border: none;
   background: var(--card);
+  color: var(--text);
   border-radius: 10px;
   display: flex;
   flex-direction: column;
@@ -269,12 +321,13 @@ textarea { min-height: 72px; resize: vertical; }
 .cal-day { font-size: 13.5px; }
 .cal-dots { display: flex; gap: 2px; align-items: center; min-height: 6px; }
 .cal-dot { width: 5px; height: 5px; border-radius: 50%; }
-.cal-dot.past { opacity: .35; }
+/* прошедшие/выполненные — отдельный приглушённый тон в обеих темах */
+.cal-dot.past { background: var(--past-tone) !important; opacity: .75; filter: saturate(.3); }
 .cal-more { font-size: 8.5px; color: var(--muted); }
 .day-panel { margin-top: 14px; }
 .day-panel .btn.wide { margin-top: 10px; }
 
-/* ---------------------------------------------------------------- покупки */
+/* ----------------------------------------------------------------- списки */
 .shop-add { display: flex; gap: 8px; margin: 10px 0 6px; }
 .shop-add input { flex: 1; margin: 0; }
 .shop-add .btn { flex-shrink: 0; }
@@ -286,7 +339,7 @@ textarea { min-height: 72px; resize: vertical; }
   position: fixed;
   inset: 0;
   z-index: 50;
-  background: rgba(15, 18, 35, .45);
+  background: var(--scrim);
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -297,6 +350,7 @@ textarea { min-height: 72px; resize: vertical; }
   max-height: 92vh;
   overflow-y: auto;
   background: var(--card);
+  color: var(--text);
   border-radius: 18px 18px 0 0;
   padding: 16px 16px calc(20px + var(--safe-bottom));
   animation: slideup .18s ease-out;
@@ -311,13 +365,14 @@ textarea { min-height: 72px; resize: vertical; }
 .row input[type="date"], .row input[type="time"] { flex: 1; }
 .row input[type="number"] { max-width: 110px; }
 .checkline { display: flex; align-items: center; gap: 8px; margin: 8px 0; font-size: 14px; }
-.type-toggle { display: flex; background: #e8eaf3; border-radius: 10px; padding: 2px; }
-.type-toggle button { border: none; background: transparent; border-radius: 8px; padding: 6px 14px; font-size: 13.5px; }
-.type-toggle button.active { background: var(--card); box-shadow: var(--shadow); font-weight: 600; }
+.type-toggle, .seg { display: flex; background: var(--chip-bg); border-radius: 10px; padding: 2px; }
+.type-toggle button, .seg button { border: none; background: transparent; color: var(--text); border-radius: 8px; padding: 6px 14px; font-size: 13.5px; }
+.type-toggle button.active, .seg button.active { background: var(--card); box-shadow: var(--shadow); font-weight: 600; }
 .sheet-actions { display: flex; gap: 8px; margin-top: 16px; }
 .sheet-actions .btn { flex: 1; }
 .sheet-extra { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
 .done-info { margin-top: 12px; font-size: 12.5px; color: var(--muted); }
+.readonly-hint { margin-top: 12px; font-size: 12.5px; color: var(--muted); }
 
 /* -------------------------------------------------------------- настройки */
 .settings-section { margin-bottom: 24px; }
@@ -341,8 +396,8 @@ textarea { min-height: 72px; resize: vertical; }
   left: 50%;
   transform: translateX(-50%);
   z-index: 100;
-  background: #1f2430;
-  color: #fff;
+  background: var(--toast-bg);
+  color: var(--toast-text);
   border-radius: 999px;
   padding: 10px 18px;
   font-size: 13.5px;
