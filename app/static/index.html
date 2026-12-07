@@ -370,7 +370,7 @@
   </div>
 
   <!-- ============================ ШТОРКА ЗАДАЧИ/СОБЫТИЯ (view/edit) ============================ -->
-  <div class="overlay" x-show="sheet" :class="{centered: sheet && sheet.mode === 'view'}" @click.self="closeOverlay()" x-cloak>
+  <div class="overlay" x-show="sheet" :class="{centered: sheet && sheet.mode === 'view'}" @click.self="overlayTap()" x-cloak>
     <div class="sheet" @touchstart="swipeStart($event)" @touchend="swipeEnd($event)">
       <template x-if="sheet">
         <div>
@@ -421,7 +421,8 @@
             </div>
             <input class="title-input" type="text" name="title" id="item-title"
                    autocomplete="off" inputmode="text" enterkeyhint="done" autocapitalize="sentences"
-                   x-model="sheet.title" placeholder="Название" :disabled="!sheetCanEdit">
+                   x-model="sheet.title" placeholder="Название" :disabled="!sheetCanEdit"
+                   @keydown.enter.prevent="$event.target.blur()">
             <textarea x-model="sheet.description" placeholder="Описание (необязательно)"
                       :disabled="!sheetCanEdit"></textarea>
 
@@ -479,7 +480,8 @@
                 <option value="custom">Своё…</option>
               </select>
               <div class="row" x-show="sheet.remind === 'custom' && sheet.due_date">
-                <input type="number" min="0" x-model.number="sheet.remind_custom_min" :disabled="!sheetCanEdit">
+                <input type="number" min="0" x-model.number="sheet.remind_custom_min" :disabled="!sheetCanEdit"
+                       @keydown.enter.prevent="$event.target.blur()">
                 <span class="muted">минут до срока</span>
               </div>
             </div>
@@ -501,7 +503,8 @@
                 </template>
               </div>
               <div class="row" x-show="sheet.repeat === 'interval'">
-                <input type="number" min="1" x-model.number="sheet.repeat_interval" :disabled="!sheetCanEdit">
+                <input type="number" min="1" x-model.number="sheet.repeat_interval" :disabled="!sheetCanEdit"
+                       @keydown.enter.prevent="$event.target.blur()">
                 <select x-model="sheet.repeat_unit" :disabled="!sheetCanEdit">
                   <option value="days">дней</option>
                   <option value="weeks">недель</option>
@@ -534,7 +537,7 @@
   </div>
 
   <!-- ============================ БЫСТРОЕ ДОБАВЛЕНИЕ (create) ============================ -->
-  <div class="overlay" x-show="quick" @click.self="closeOverlay()" x-cloak>
+  <div class="overlay" x-show="quick" @click.self="overlayTap()" x-cloak>
     <div class="sheet" @touchstart="swipeStart($event)" @touchend="swipeEnd($event)">
       <template x-if="quick">
         <form autocomplete="off" @submit.prevent>
@@ -547,7 +550,8 @@
           </div>
           <input class="title-input" type="text" name="title" id="quick-title"
                  autocomplete="off" inputmode="text" enterkeyhint="done" autocapitalize="sentences"
-                 x-model="quick.title" placeholder="Название" autofocus>
+                 x-model="quick.title" placeholder="Название" autofocus
+                 @keydown.enter.prevent="$event.target.blur()">
           <button type="button" class="linkbtn" @click="quick.showDesc = !quick.showDesc"
                   x-text="quick.showDesc ? '− описание' : '＋ описание'"></button>
           <textarea x-show="quick.showDesc" x-model="quick.description"
@@ -583,7 +587,8 @@
               <option value="custom">Своё…</option>
             </select>
             <div class="row" x-show="quick.remind === 'custom' && quick.due_date">
-              <input type="number" min="0" x-model.number="quick.remind_custom_min">
+              <input type="number" min="0" x-model.number="quick.remind_custom_min"
+                     @keydown.enter.prevent="$event.target.blur()">
               <span class="muted">минут до срока</span>
             </div>
           </div>
@@ -605,7 +610,8 @@
               </template>
             </div>
             <div class="row" x-show="quick.repeat === 'interval'">
-              <input type="number" min="1" x-model.number="quick.repeat_interval">
+              <input type="number" min="1" x-model.number="quick.repeat_interval"
+                     @keydown.enter.prevent="$event.target.blur()">
               <select x-model="quick.repeat_unit">
                 <option value="days">дней</option>
                 <option value="weeks">недель</option>
@@ -645,7 +651,7 @@
   </div>
 
   <!-- ============================ ЗАПИСКА ============================ -->
-  <div class="overlay" x-show="noteSheet" @click.self="closeOverlay()" x-cloak>
+  <div class="overlay" x-show="noteSheet" @click.self="overlayTap()" x-cloak>
     <div class="sheet" @touchstart="swipeStart($event)" @touchend="swipeEnd($event)">
       <template x-if="noteSheet">
         <form autocomplete="off" @submit.prevent>
@@ -655,7 +661,8 @@
           </div>
           <input class="title-input" type="text" name="note-title" autocomplete="off"
                  inputmode="text" enterkeyhint="done" autocapitalize="sentences"
-                 x-model="noteSheet.title" placeholder="Заголовок">
+                 x-model="noteSheet.title" placeholder="Заголовок"
+                 @keydown.enter.prevent="$event.target.blur()">
           <textarea class="note-edit" x-model="noteSheet.body" placeholder="Текст записки…"></textarea>
           <label class="checkline"><input type="checkbox" x-model="noteSheet.pinned"> 📌 Закрепить</label>
           <div class="field-label">Видимость</div>
@@ -684,7 +691,7 @@
   </div>
 
   <!-- ============================ СПИСОК (создание/правка) ============================ -->
-  <div class="overlay" x-show="listSheet" @click.self="closeOverlay()" x-cloak>
+  <div class="overlay" x-show="listSheet" @click.self="overlayTap()" x-cloak>
     <div class="sheet" @touchstart="swipeStart($event)" @touchend="swipeEnd($event)">
       <template x-if="listSheet">
         <form autocomplete="off" @submit.prevent>
@@ -694,7 +701,8 @@
           </div>
           <input class="title-input" type="text" name="list-title" autocomplete="off"
                  inputmode="text" enterkeyhint="done" autocapitalize="sentences"
-                 x-model="listSheet.title" placeholder="Название">
+                 x-model="listSheet.title" placeholder="Название"
+                 @keydown.enter.prevent="$event.target.blur()">
           <div class="field-label">Видимость</div>
           <select x-model="listSheet.visibility">
             <option value="everyone">Всем</option>

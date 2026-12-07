@@ -339,6 +339,17 @@ function app() {
 
     // ------------------------------------------------------- оверлеи / назад
     closeOverlay() { Nav.back(); },  // скрытие выполнит popstate
+    overlayTap() {
+      // у открытых форм случайный тап по фону не должен терять черновик
+      const formOpen = this.quick || this.noteSheet || this.listSheet
+        || (this.sheet && this.sheet.mode === 'edit');
+      if (formOpen) {
+        const el = document.activeElement;
+        if (el && typeof el.blur === 'function') el.blur();
+        return;
+      }
+      this.closeOverlay();
+    },
     swipeStart(e) {
       // центрированная карточка просмотра — без свайпа: крестик/тап по затемнению
       if (this.sheet && this.sheet.mode === 'view') return;
