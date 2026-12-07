@@ -51,7 +51,8 @@ function app() {
     push: { permission: 'default', subs: [], bannerDismissed: false },
     online: true,
     now: new Date(),
-    toast: null,
+    toast: null,          // СТРОКА: совместимо со старым шеллом (x-text="toast")
+    toastAction: null,    // { label, run } — кнопка отдельно от текста
     weekdayNames: WEEKDAYS,
     pendingItem: null,
     pendingTab: null,
@@ -272,9 +273,11 @@ function app() {
     },
 
     showToast(msg, action) {
-      this.toast = { text: msg, label: action?.label, run: action?.run };
+      this.toast = msg;
+      this.toastAction = action || null;
       clearTimeout(this._toastTimer);
-      this._toastTimer = setTimeout(() => { this.toast = null; }, action ? 4000 : 3000);
+      this._toastTimer = setTimeout(() => { this.toast = null; this.toastAction = null; },
+                                    action ? 4000 : 3000);
     },
 
     // ------------------------------------------------------- хлопушка / вибро
@@ -538,6 +541,17 @@ function app() {
       if (this.sheet.list_type === 'shopping') return true;
       return this.me.id === this.sheet.created_by || this.me.id === this.sheet.assigned_to;
     },
+    // «Спасибо» — автору задачи, которую выполнил кто-то другой, не позже суток.
+    // Окно в сутки нужно и повторяющейся задаче: статус снова open, но done_at свежий
+    get sheetCanThank() {
+      const s = this.sheet;
+      if (!s || !this.me) return false;
+      return s.kind === 'task' && s.list_type !== 'shopping'
+        && s.created_by === this.me.id
+        && s.done_by && s.done_by !== this.me.id && s.done_at
+        && !s.thanksSent
+        && (this.now - new Date(s.done_at)) < 24 * 3600 * 1000;
+    },
 
     personMatch(it) {
       if (!this.me) return false;
@@ -794,7 +808,9 @@ function app() {
         repeat: it.repeat, repeat_weekdays: [...(it.repeat_weekdays || [])],
         repeat_interval: it.repeat === 'interval' ? (ivWeeks ? ivDays / 7 : (ivDays || 1)) : 1,
         repeat_unit: ivWeeks ? 'weeks' : 'days',
-        status: it.status, done_by_name: it.done_by_name, done_at: it.done_at,
+        status: it.status, done_by: it.done_by, done_by_name: it.done_by_name,
+        done_at: it.done_at,
+        thanksSent: false,  // локальный флаг: кнопка исчезает до переоткрытия карточки
         busy: false,
       };
     },
@@ -899,6 +915,16 @@ function app() {
         Nav.back();
         await this.sync();
         this.showToast('Вы взялись за задачу');
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    async thankFromSheet() {
+      const s = this.sheet;
+      if (!s) return;
+      try {
+        await this.api('POST', `/api/items/${s.id}/thanks`);
+        s.thanksSent = true;
+        this.showToast('Спасибо отправлено');
       } catch (e) { this.showToast(e.message); }
     },
 

@@ -1,7 +1,7 @@
 /* Берусь — Service Worker: app-shell, Web Push, кнопка «Берусь». */
 'use strict';
 
-const CACHE = 'berus-shell-v18';
+const CACHE = 'berus-shell-v19';
 // app.js/nav.js/styles.css запрашиваются с ?v=BUILD и в кэш по неверсионным
 // ключам не попадают — в прекэше только то, что реально используется
 const SHELL = [

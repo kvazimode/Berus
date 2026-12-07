@@ -403,6 +403,8 @@
               <button type="button" class="btn"
                       x-show="sheet.kind === 'task' && sheet.status === 'done' && sheetCanEdit"
                       @click="doneFromSheet(false)">Вернуть в работу</button>
+              <button type="button" class="btn" x-show="sheetCanThank"
+                      @click="thankFromSheet()">Спасибо</button>
               <button type="button" class="btn primary" x-show="sheet.kind === 'task' && !sheet.assigned_to"
                       @click="takeItem()">Берусь!</button>
             </div>
@@ -871,10 +873,10 @@
   </div>
 
   <div class="toast" x-show="toast" x-transition.opacity>
-    <span x-text="toast && toast.text"></span>
-    <button class="toast-action" x-show="toast && toast.label"
-            x-text="toast && toast.label"
-            @click="toast.run(); toast = null"></button>
+    <span x-text="toast"></span>
+    <button class="toast-action" x-show="toastAction"
+            x-text="toastAction && toastAction.label"
+            @click="toastAction.run(); toast = null; toastAction = null"></button>
   </div>
 </body>
 </html>
