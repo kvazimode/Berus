@@ -442,8 +442,8 @@
               </template>
             </div>
 
-            <div class="field-label">Список</div>
-            <select x-model.number="sheet.list_id" :disabled="!sheetCanEdit">
+            <div class="field-label" x-show="sheet.kind === 'task'">Список</div>
+            <select x-show="sheet.kind === 'task'" x-model.number="sheet.list_id" :disabled="!sheetCanEdit">
               <template x-for="l in taskLists" :key="l.id">
                 <option :value="l.id" x-text="l.title"></option>
               </template>
@@ -614,8 +614,8 @@
             </template>
           </div>
 
-          <div class="field-label">Список</div>
-          <select x-model.number="quick.list_id">
+          <div class="field-label" x-show="quick.kind === 'task'">Список</div>
+          <select x-show="quick.kind === 'task'" x-model.number="quick.list_id">
             <template x-for="l in taskLists" :key="l.id">
               <option :value="l.id" x-text="l.title"></option>
             </template>

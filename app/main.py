@@ -492,10 +492,6 @@ def create_item(body: ItemIn, bg: BackgroundTasks,
             if assigned is not None and assigned not in {u["id"] for u in users}:
                 raise HTTPException(400, "Исполнитель не найден")
             shared = clean_shared(con, body.shared_with, user["id"])
-            if assigned == user["id"]:
-                # v0.3: задача на себя — авторитетно «Только мне»,
-                # независимо от присланной видимости (patch не форсируем)
-                visibility, shared = "private", "[]"
             if kind == "task":
                 # v0.4: задача — только день: весь день и без напоминаний,
                 # независимо от присланного; due нормализуется к полуночи TZ семьи
