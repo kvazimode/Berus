@@ -382,7 +382,7 @@
               </span>
               <span class="assignee none" x-show="!sheet.assigned_to">без исполнителя</span>
             </div>
-            <div class="field-label">Срок</div>
+            <div class="field-label" x-text="sheet.kind === 'task' ? 'Выполнить до' : 'Дата'"></div>
             <div class="view-due" x-text="sheet.due_at ? fmtDue(sheet) : 'без срока'"></div>
             <div class="field-label" x-show="sheet.repeat !== 'none'">Повтор</div>
             <div class="view-due" x-show="sheet.repeat !== 'none'" x-text="fmtRepeat(sheet)"></div>
@@ -449,14 +449,14 @@
               </template>
             </select>
 
-            <div class="field-label" x-text="sheet.kind === 'event' ? 'Дата и время' : 'Дата'"></div>
+            <div class="field-label" x-text="sheet.kind === 'event' ? 'Дата и время *' : 'Выполнить до'"></div>
             <div class="row">
               <input type="date" x-model="sheet.due_date" lang="ru" :disabled="!sheetCanEdit">
               <input type="time" x-show="sheet.kind === 'event'" x-model="sheet.due_time" :disabled="!sheetCanEdit || sheet.is_all_day || !sheet.due_date">
             </div>
             <label class="checkline" x-show="sheet.kind === 'event'"><input type="checkbox" x-model="sheet.is_all_day" :disabled="!sheetCanEdit"> Весь день</label>
-            <button type="button" class="linkbtn" x-show="sheet.due_date" :disabled="!sheetCanEdit"
-                    @click="sheet.due_date = ''; sheet.due_time = ''">Убрать дату</button>
+            <button type="button" class="linkbtn" x-show="sheet.kind === 'task' && sheet.due_date" :disabled="!sheetCanEdit"
+                    @click="sheet.due_date = ''; sheet.due_time = ''; sheet.repeat = 'none'; sheet.repeat_weekdays = []">Убрать дату</button>
 
             <div x-show="sheet.kind === 'event'">
               <div class="field-label">Напоминание</div>
@@ -474,26 +474,29 @@
               </div>
             </div>
 
-            <div class="field-label">Повтор</div>
-            <select x-model="sheet.repeat" :disabled="!sheetCanEdit">
-              <option value="none">Нет</option>
-              <option value="daily">Ежедневно</option>
-              <option value="weekly">Еженедельно</option>
-              <option value="monthly">Ежемесячно</option>
-              <option value="interval">Свой интервал…</option>
-            </select>
-            <div class="chips-row" x-show="sheet.repeat === 'weekly'">
-              <template x-for="(wd, i) in weekdayNames" :key="i">
-                <button type="button" class="chip" :class="{active: sheet.repeat_weekdays.includes(i)}"
-                        @click="toggleWeekday(sheet, i)" :disabled="!sheetCanEdit" x-text="wd"></button>
-              </template>
-            </div>
-            <div class="row" x-show="sheet.repeat === 'interval'">
-              <input type="number" min="1" x-model.number="sheet.repeat_interval" :disabled="!sheetCanEdit">
-              <select x-model="sheet.repeat_unit" :disabled="!sheetCanEdit">
-                <option value="days">дней</option>
-                <option value="weeks">недель</option>
+            <!-- повтор имеет смысл только при заполненной дате (оба типа) -->
+            <div x-show="sheet.due_date">
+              <div class="field-label">Повтор</div>
+              <select x-model="sheet.repeat" :disabled="!sheetCanEdit">
+                <option value="none">Нет</option>
+                <option value="daily">Ежедневно</option>
+                <option value="weekly">Еженедельно</option>
+                <option value="monthly">Ежемесячно</option>
+                <option value="interval">Свой интервал…</option>
               </select>
+              <div class="chips-row" x-show="sheet.repeat === 'weekly'">
+                <template x-for="(wd, i) in weekdayNames" :key="i">
+                  <button type="button" class="chip" :class="{active: sheet.repeat_weekdays.includes(i)}"
+                          @click="toggleWeekday(sheet, i)" :disabled="!sheetCanEdit" x-text="wd"></button>
+                </template>
+              </div>
+              <div class="row" x-show="sheet.repeat === 'interval'">
+                <input type="number" min="1" x-model.number="sheet.repeat_interval" :disabled="!sheetCanEdit">
+                <select x-model="sheet.repeat_unit" :disabled="!sheetCanEdit">
+                  <option value="days">дней</option>
+                  <option value="weeks">недель</option>
+                </select>
+              </div>
             </div>
 
             <div class="done-info" x-show="sheet.done_by_name"
@@ -552,7 +555,7 @@
             </template>
           </div>
 
-          <div class="field-label" x-text="quick.kind === 'event' ? 'Дата и время' : 'Дата'"></div>
+          <div class="field-label" x-text="quick.kind === 'event' ? 'Дата и время *' : 'Выполнить до'"></div>
           <div class="row">
             <input type="date" x-model="quick.due_date" lang="ru">
             <input type="time" x-show="quick.kind === 'event'" x-model="quick.due_time" :disabled="quick.is_all_day || !quick.due_date">
@@ -575,7 +578,8 @@
             </div>
           </div>
 
-          <div x-show="quick.kind === 'event'">
+          <!-- повтор имеет смысл только при заполненной дате (оба типа) -->
+          <div x-show="quick.due_date">
             <div class="field-label">Повтор</div>
             <select x-model="quick.repeat">
               <option value="none">Нет</option>

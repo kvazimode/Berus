@@ -4,7 +4,7 @@
 1. создана задача на другого           -> notify_assigned
 2. создана/освобождена задача без исп. -> notify_unassigned (кнопка «Берусь»)
 3. переназначение                      -> notify_assigned
-4. напоминание (планировщик)           -> notify_reminder
+4. напоминание (планировщик)           -> notify_reminder (только исполнителю)
 5. задачу выполнил не создатель        -> notify_done
 6. кто-то нажал «Берусь»               -> notify_taken (пуш создателю, согласовано)
 """
@@ -181,14 +181,12 @@ def notify_unassigned(item: dict, actor: dict, users: list[dict]) -> None:
     ))
 
 
-def notify_reminder(item: dict, users: list[dict]) -> None:
-    """Триггер 4: remind_at наступил. Исполнителю; без исполнителя — всем видящим."""
-    if item.get("list_type") == "shopping":
+def notify_reminder(item: dict) -> None:
+    """Триггер 4: remind_at наступил — пуш только исполнителю.
+    Без исполнителя пуша нет никому; видимость на получателей не влияет."""
+    if item.get("list_type") == "shopping" or not item.get("assigned_to"):
         return
-    if item.get("assigned_to"):
-        recipients = [item["assigned_to"]]
-    else:
-        recipients = [u["id"] for u in acl.viewers(item, users)]
+    recipients = [item["assigned_to"]]
     word = "Событие" if item.get("kind") == "event" else "Задача"
     body = f"{word}: {item['title']}"
     due = fmt_due(item.get("due_at"), item.get("is_all_day"))

@@ -63,6 +63,7 @@ function app() {
     async init() {
       this.calCursor = new Date();
       this.calCursor.setDate(1);
+      this.selectedDay = localDateStr(new Date());  // календарь открывается с сегодняшним днём
       this.push.permission = ('Notification' in window) ? Notification.permission : 'unsupported';
 
       // deep-link читаем ДО initRoot: корневой replaceState очищает query
@@ -256,6 +257,7 @@ function app() {
     // корень = «Главная», не-«Главная» вкладка — ровно одна запись над корнем
     goTab(tab) {
       if (tab === this.tab) return;
+      if (tab === 'calendar' && !this.selectedDay) this.selectedDay = localDateStr(new Date());
       if (tab === 'home') {
         history.back();  // снимаем запись вкладки; переключение сделает onPop
       } else if (this.tab === 'home') {
@@ -694,15 +696,19 @@ function app() {
     async saveItem() {
       const s = this.sheet;
       if (!s.title.trim()) { this.showToast('Введите название'); return; }
+      if (s.kind === 'event' && !s.due_date) { this.showToast('У события должна быть дата'); return; }
+      // повтор имеет смысл только при заполненной дате (оба типа)
+      const hasDate = !!s.due_date;
       s.busy = true;
       try {
         await this.api('PATCH', `/api/items/${s.id}`, {
           title: s.title, kind: s.kind, description: s.description,
           assigned_to: s.assigned_to, visibility: s.visibility, shared_with: s.shared_with,
           list_id: s.list_id, due_at: this.composeDue(s), is_all_day: s.is_all_day,
-          remind_offset_min: this.remindOffset(s), repeat: s.repeat,
-          repeat_weekdays: s.repeat_weekdays,
-          repeat_interval_days: s.repeat === 'interval'
+          remind_offset_min: this.remindOffset(s),
+          repeat: hasDate ? s.repeat : 'none',
+          repeat_weekdays: hasDate && s.repeat === 'weekly' ? s.repeat_weekdays : [],
+          repeat_interval_days: hasDate && s.repeat === 'interval'
             ? (Number(s.repeat_interval) || 0) * (s.repeat_unit === 'weeks' ? 7 : 1)
             : null,
         });
@@ -797,7 +803,7 @@ function app() {
         // v0.4: у задачи нет времени и напоминания; у события — 09:00 и «за 1 час»
         due_date: dateStr || '', due_time: !isTask && dateStr ? '09:00' : '',
         is_all_day: isTask, remind: isTask ? 'none' : '60', remind_custom_min: 60, busy: false,
-        // повтор в quick настраивается только у события; поля есть у обоих типов,
+        // повтор доступен обоим типам при заполненной дате; поля есть у обоих,
         // чтобы переключение вида не теряло значения
         repeat: 'none', repeat_weekdays: [], repeat_interval: 1, repeat_unit: 'days',
       };
@@ -824,6 +830,9 @@ function app() {
     async saveQuick() {
       const q = this.quick;
       if (!q.title.trim()) { this.showToast('Введите название'); return; }
+      if (q.kind === 'event' && !q.due_date) { this.showToast('У события должна быть дата'); return; }
+      // повтор имеет смысл только при заполненной дате (оба типа)
+      const hasDate = !!q.due_date;
       q.busy = true;
       try {
         await this.api('POST', '/api/items', {
@@ -832,10 +841,9 @@ function app() {
           visibility: q.visibility, shared_with: q.shared_with, list_id: q.list_id,
           due_at: this.composeDue(q), is_all_day: q.is_all_day,
           remind_offset_min: this.remindOffset(q),
-          // повтор доступен только событию; у задачи скрытые остатки не отправляем
-          repeat: q.kind === 'event' ? q.repeat : 'none',
-          repeat_weekdays: q.kind === 'event' && q.repeat === 'weekly' ? q.repeat_weekdays : [],
-          repeat_interval_days: q.kind === 'event' && q.repeat === 'interval'
+          repeat: hasDate ? q.repeat : 'none',
+          repeat_weekdays: hasDate && q.repeat === 'weekly' ? q.repeat_weekdays : [],
+          repeat_interval_days: hasDate && q.repeat === 'interval'
             ? (Number(q.repeat_interval) || 0) * (q.repeat_unit === 'weeks' ? 7 : 1)
             : null,
         });

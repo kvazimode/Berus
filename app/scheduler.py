@@ -94,8 +94,6 @@ def anchor_day_for(due_iso: str | None, repeat: str) -> int | None:
 def tick() -> None:
     now = db.now_iso()
     with db.db() as con:
-        users = db.all_users(con)
-
         # 1) напоминания: remind_at наступил и ещё не отправлялся.
         # ВАЖНО: до переноса событий — иначе у повторяющегося события с
         # напоминанием «в момент» (offset 0) перенос сбросил бы remind_at в
@@ -106,8 +104,10 @@ def tick() -> None:
             " OR i.last_reminded_at < i.remind_at)", (now,)).fetchall()
         for row in rows:
             item = dict(row)
-            # получатели фильтруются через acl.viewers внутри notify_reminder
-            push.notify_reminder(item, users)
+            # получатель — только исполнитель; без исполнителя пуша нет,
+            # но last_reminded_at проставляем всегда — иначе запись будет
+            # дёргаться каждый тик
+            push.notify_reminder(item)
             con.execute("UPDATE items SET last_reminded_at=? WHERE id=?", (now, item["id"]))
 
         # 2) повторяющиеся события: время наступило -> переносим сами

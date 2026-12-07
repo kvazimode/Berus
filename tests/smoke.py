@@ -145,7 +145,8 @@ def main():
         ok("index: лого/boot-сплэш на full-bleed maskable-иконке",
            r.text.count("/icons/icon-maskable-192.png") == 4)
         swt = admin.get("/sw.js").text
-        ok("sw: кэш bumped до v15", "berus-shell-v15" in swt)
+        cache_ver = int(swt.split("berus-shell-v")[1].split("'")[0])
+        ok("sw: кэш-shell bumped (>= v17)", cache_ver >= 17)
         ok("sw: v3-иконки в прекэше",
            "'/icons/icon-splash-512-v3.png'" in swt and "'/icons/icon-maskable-512-v3.png'" in swt)
         ok("sw: ядро stale-while-revalidate", "function swr(" in swt)
@@ -287,9 +288,11 @@ def main():
         ok("событие без чекбокса: done -> 400",
            papa.post(f"/api/items/{ev['id']}/done", json={"done": True}).status_code == 400)
         scheduler.tick()
-        ok("напоминание всем видящим (событие без исполнителя)",
-           recipients() == sorted([admin_id, u_mama["id"], u_papa["id"]]))
-        ok("текст напоминания", SENT[0][1]["title"] == "Напоминание" and "Спектакль" in SENT[0][1]["body"])
+        ok("событие без исполнителя: пуша нет никому", not SENT)
+        with db.db() as con:
+            lr = con.execute("SELECT last_reminded_at FROM items WHERE id=?",
+                             (ev["id"],)).fetchone()["last_reminded_at"]
+        ok("last_reminded_at проставлен даже без получателей", lr is not None)
         clear()
         scheduler.tick()
         ok("повторно не напоминает (last_reminded_at)", not SENT)
@@ -307,6 +310,7 @@ def main():
                                                "due_at": iso_in(minutes=30), "remind_offset_min": 60}).json()
         scheduler.tick()
         ok("напоминание события — только исполнителю", recipients() == [u_papa["id"]])
+        ok("текст напоминания", SENT[0][1]["title"] == "Напоминание" and "Приём врача" in SENT[0][1]["body"])
 
         print("== приёмка 8: повторяющаяся задача ==")
         clear()
@@ -360,11 +364,13 @@ def main():
         # регресс: повторяющееся событие с напоминанием «в момент» (offset 0)
         clear()
         ev0 = mama.post("/api/items", json={"title": "Зарядка в момент", "kind": "event",
+                                            "assigned_to": u_papa["id"],
                                             "due_at": iso_in(minutes=-1), "repeat": "daily",
                                             "remind_offset_min": 0}).json()
         scheduler.tick()
         ok("offset 0: напоминание сработало до переноса",
            any(p["title"] == "Напоминание" and "Зарядка в момент" in p["body"] for _, p in SENT))
+        ok("offset 0: получатель — только исполнитель", recipients() == [u_papa["id"]])
         synced0 = next(i for i in mama.get("/api/items").json() if i["id"] == ev0["id"])
         ok("offset 0: событие всё равно переехало", synced0["due_at"] > db.now_iso())
 
@@ -538,19 +544,25 @@ def main():
         c6 = TestClient(app)
         login(c6, "papa", "reset123")
 
-        print("== v0.3: задача на себя -> авторитетно private ==")
+        print("== задача на себя: видимость как прислал клиент (дефолт «Только мне» — в UI) ==")
         clear()
         it_self = mama.post("/api/items", json={"title": "Себе с видимостью", "assigned_to": u_mama["id"],
                                                 "visibility": "everyone",
                                                 "shared_with": [u_papa["id"]]}).json()
-        ok("create форсирует private и пустой shared_with",
-           it_self["visibility"] == "private" and it_self["shared_with"] == [])
-        ok("папа не видит задачу на себя",
-           all(i["id"] != it_self["id"] for i in papa.get("/api/items").json()))
+        ok("create не форсит: явный everyone и shared_with сохраняются",
+           it_self["visibility"] == "everyone" and it_self["shared_with"] == [u_papa["id"]])
+        ok("папа видит задачу на себя с everyone",
+           any(i["id"] == it_self["id"] for i in papa.get("/api/items").json()))
+        ok("пушей нет (на себя)", not SENT)
+        it_self_priv = mama.post("/api/items", json={"title": "Себе приватная",
+                                                     "assigned_to": u_mama["id"],
+                                                     "visibility": "private"}).json()
+        ok("private на себя сохраняется", it_self_priv["visibility"] == "private")
+        ok("папа не видит приватную задачу на себя",
+           all(i["id"] != it_self_priv["id"] for i in papa.get("/api/items").json()))
         ok("мама видит свою (private -> замок в ленте)",
-           any(i["id"] == it_self["id"] and i["visibility"] == "private"
+           any(i["id"] == it_self_priv["id"] and i["visibility"] == "private"
                for i in mama.get("/api/items").json()))
-        ok("пушей нет", not SENT)
         clear()
         it_other = mama.post("/api/items", json={"title": "Сначала на папу",
                                                  "assigned_to": u_papa["id"]}).json()
@@ -563,7 +575,7 @@ def main():
            any(i["id"] == it_other["id"] for i in papa.get("/api/items").json()))
         ok("переназначение на себя без пуша", not SENT)
 
-        print("== хотфикс: форс private — только задача на себя ==")
+        print("== видимость: private на другого / свободная всем ==")
         clear()
         it_other_priv = mama.post("/api/items", json={"title": "На папу приватная",
                                                       "assigned_to": u_papa["id"],
@@ -686,6 +698,23 @@ def main():
         r = mama.post(f"/api/items/{t_iv['id']}/done", json={"done": True}).json()
         ok("задача с interval переехала при выполнении",
            r["status"] == "open" and r["due_at"] > db.now_iso())
+
+        print("== дата обязательна у события; повтор только с датой ==")
+        ok("событие без даты -> 400",
+           mama.post("/api/items", json={"title": "Без даты", "kind": "event"}).status_code == 400)
+        ok("patch: снятие даты у события -> 400",
+           mama.patch(f"/api/items/{ev14['id']}", json={"due_at": None}).status_code == 400)
+        t_nd = mama.post("/api/items", json={"title": "Повтор с датой", "due_at": iso_in(days=1),
+                                             "repeat": "daily"}).json()
+        clear()  # отсекаем пуш «без исполнителя» (триггер 2)
+        r = mama.patch(f"/api/items/{t_nd['id']}", json={"due_at": None}).json()
+        ok("повтор без даты сброшен (patch)",
+           r["repeat"] == "none" and r["repeat_weekdays"] == [] and r["repeat_interval_days"] is None)
+        ok("задачу без даты нельзя сделать событием",
+           mama.patch(f"/api/items/{t_nd['id']}", json={"kind": "event"}).status_code == 400)
+        r = mama.post("/api/items", json={"title": "Повтор без даты", "repeat": "daily"}).json()
+        ok("повтор без даты сброшен (create)", r["repeat"] == "none")
+        clear()
 
         print("== синк и выход ==")
         s = papa.get("/api/sync").json()

@@ -500,10 +500,15 @@ def create_item(body: ItemIn, bg: BackgroundTasks,
             else:
                 is_all_day = bool(body.is_all_day)
                 due = normalize_due(body.due_at, is_all_day)
-                offset = body.remind_offset_min if due else None
+                if due is None:
+                    raise HTTPException(400, "У события обязательна дата")
+                offset = body.remind_offset_min
             weekdays = json.dumps(sorted({int(d) % 7 for d in body.repeat_weekdays})) \
                 if repeat == "weekly" else "[]"
             anchor = scheduler.anchor_day_for(due, repeat)
+            if due is None:
+                # повтор без даты не имеет смысла — сбрасываем скрытые остатки
+                repeat, weekdays, interval_days, anchor = "none", "[]", None, None
         remind = scheduler.remind_at_for(due, offset)
         cur = con.execute(
             """INSERT INTO items(list_id, kind, title, description, assigned_to,
@@ -579,10 +584,19 @@ def patch_item(item_id: int, body: ItemPatch, bg: BackgroundTasks,
                 item["is_all_day"] = 1
                 item["remind_offset_min"] = None
                 item["due_at"] = normalize_due(item["due_at"], True)
+            if item["kind"] == "event" and item["due_at"] is None:
+                # нельзя снять дату у события или сделать событием задачу без даты
+                raise HTTPException(400, "У события обязательна дата")
             if "repeat_interval_days" in data:
                 item["repeat_interval_days"] = data["repeat_interval_days"]
             item["repeat_interval_days"] = check_interval(
                 item["repeat"], item["repeat_interval_days"])
+            if item["due_at"] is None:
+                # повтор без даты не имеет смысла — сбрасываем скрытые остатки
+                item["repeat"] = "none"
+                item["repeat_weekdays"] = "[]"
+                item["repeat_interval_days"] = None
+                item["repeat_anchor_day"] = None
             if item["repeat"] != "weekly":
                 item["repeat_weekdays"] = "[]"
             item["remind_at"] = scheduler.remind_at_for(
