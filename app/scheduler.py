@@ -1,4 +1,5 @@
-"""Фоновый цикл (раз в 30 сек): напоминания + авто-перенос событий + планирование недели.
+"""Фоновый цикл (раз в 30 сек): напоминания + авто-перенос событий + планирование
+недели + сводка «дела на сегодня» (9:00).
 
 Повторяющаяся ЗАДАЧА переезжает при выполнении (эндпоинт /done), невыполненная
 остаётся в «Просрочено». Повторяющееся СОБЫТИЕ планировщик переносит сам после
@@ -15,6 +16,7 @@ from app import db, push
 log = logging.getLogger("berus.scheduler")
 
 TICK_SECONDS = 30
+DAILY_REMIND_HOUR = 9  # сводка «дела на сегодня» — в этот час TZ семьи
 _stop = threading.Event()
 _thread: threading.Thread | None = None
 
@@ -153,6 +155,37 @@ def tick() -> None:
                             (now, u["id"]))
                 log.info("Планирование недели: пуш пользователю %s (%s дел без даты)",
                          u["id"], n)
+
+        # 4) сводка «дела на сегодня»: один пуш в DAILY_REMIND_HOUR (local уже
+        # вычислен шагом 3). Только открытые задачи со сроком СЕГОДНЯ —
+        # просроченные не включаем. Сравнение дат — в Python по TZ семьи,
+        # тем же приёмом, что urgent_open_count в push.py.
+        if local.hour == DAILY_REMIND_HOUR:
+            for row in con.execute(
+                    "SELECT * FROM users WHERE daily_remind_enabled=1").fetchall():
+                u = dict(row)
+                if u["last_daily_remind_at"]:
+                    last = db.parse_iso(u["last_daily_remind_at"]).astimezone(db.family_tz())
+                    if last.date() == local.date():
+                        continue  # сегодня уже отправляли
+                rows = con.execute(
+                    """SELECT i.title, i.due_at FROM items i
+                       JOIN lists l ON l.id = i.list_id
+                       WHERE i.kind='task' AND i.status='open' AND i.assigned_to=?
+                         AND l.type='tasks' AND i.due_at IS NOT NULL
+                       ORDER BY i.due_at, i.id""",
+                    (u["id"],)).fetchall()
+                titles = [r["title"] for r in rows
+                          if db.parse_iso(r["due_at"]).astimezone(db.family_tz()).date()
+                          == local.date()]
+                if not titles:
+                    # пусто — НЕ слать и НЕ метить: дело может появиться в этом часу
+                    continue
+                push.notify_daily(u["id"], titles)
+                con.execute("UPDATE users SET last_daily_remind_at=? WHERE id=?",
+                            (now, u["id"]))
+                log.info("Дела на сегодня: пуш пользователю %s (%s дел)",
+                         u["id"], len(titles))
 
 
 def _loop() -> None:

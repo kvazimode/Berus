@@ -107,8 +107,8 @@ def migration_v04_check():
         ok("миграция: событие не тронуто",
            e["due_at"] == "2026-12-05T14:30:00Z" and e["remind_at"] == "2026-12-05T13:30:00Z"
            and e["remind_offset_min"] == 60 and e["is_all_day"] == 0)
-        ok("миграция: repeat_interval_days добавлен, user_version=4",
-           "repeat_interval_days" in t and t["repeat_interval_days"] is None and ver == 4)
+        ok("миграция: repeat_interval_days добавлен, user_version=5",
+           "repeat_interval_days" in t and t["repeat_interval_days"] is None and ver == 5)
         db.init_db()  # повторный прогон — идемпотентность
         with db.db() as con:
             t2 = dict(con.execute("SELECT * FROM items WHERE kind='task'").fetchone())
@@ -194,11 +194,12 @@ def main():
         register_sub(mama, "mama")
         register_sub(papa, "papa")
         clear()
-        # планирование недели по умолчанию включено (Вс 18:00) — глушим, чтобы
-        # scheduler.tick() ниже не слал фоновые пуши в зависимости от дня запуска;
-        # отдельная секция в конце проверяет планирование с подменённым временем
+        # планирование недели (Вс 18:00) и сводка на сегодня (9:00) по умолчанию
+        # включены — глушим, чтобы scheduler.tick() ниже не слал фоновые пуши
+        # в зависимости от дня/часа запуска; отдельные секции в конце проверяют
+        # оба механизма с подменённым временем
         with db.db() as con:
-            con.execute("UPDATE users SET planning_enabled=0")
+            con.execute("UPDATE users SET planning_enabled=0, daily_remind_enabled=0")
 
         print("== cookie: HttpOnly, Secure по X-Forwarded-Proto, скольжение ==")
         c2 = TestClient(app)
@@ -828,6 +829,110 @@ def main():
            and push.plural_ru(5, "дело", "дела", "дел") == "дел"
            and push.plural_ru(11, "дело", "дела", "дел") == "дел"
            and push.plural_ru(21, "дело", "дела", "дел") == "дело")
+
+        print("== сводка: дела на сегодня в 9:00 ==")
+
+        def due_local(y, m, d, hh=0, mm=0):
+            return db.iso(datetime(y, m, d, hh, mm, tzinfo=db.family_tz()))
+
+        r = papa.patch("/api/me/reminders", json={"enabled": True})
+        ok("PATCH /api/me/reminders включает тумблер",
+           r.status_code == 200 and r.json()["daily_remind_enabled"] is True)
+        ok("daily_remind_enabled отдаётся в /api/me",
+           papa.get("/api/me").json()["daily_remind_enabled"] is True)
+        admin.patch("/api/me/reminders", json={"enabled": True})
+        for i in (1, 2, 3):
+            mama.post("/api/items", json={"title": f"Сводка {i}", "assigned_to": u_papa["id"],
+                                          "due_at": due_local(2026, 12, 14)})
+        mama.post("/api/items", json={"title": "Просрочка в сводку", "assigned_to": u_papa["id"],
+                                      "due_at": due_local(2026, 12, 13)})
+        mama.post("/api/items", json={"title": "Сводка завтра", "assigned_to": u_papa["id"],
+                                      "due_at": due_local(2026, 12, 15)})
+        mama.post("/api/items", json={"title": "Без исполнителя сегодня",
+                                      "due_at": due_local(2026, 12, 14)})
+        mama.post("/api/items", json={"title": "Утреннее событие", "kind": "event",
+                                      "assigned_to": u_papa["id"],
+                                      "due_at": due_local(2026, 12, 14, 10, 0),
+                                      "remind_offset_min": 60})
+        clear()
+
+        def daily_sent():
+            return [(uid, p) for uid, p in SENT if p["title"] == "Дела на сегодня"]
+
+        # понедельник 2026-12-14 09:00 MSK = 06:00Z
+        with mock.patch.object(db, "utcnow",
+                               return_value=datetime(2026, 12, 14, 6, 0, tzinfo=timezone.utc)):
+            scheduler.tick()
+        ds = daily_sent()
+        ok("9:00 — один сводный пуш исполнителю", len(ds) == 1 and ds[0][0] == u_papa["id"])
+        ok("текст: 3 дела на сегодня, список без статистики",
+           ds[0][1]["body"] == "3 дела на сегодня: Сводка 1, Сводка 2, Сводка 3")
+        ok("кнопки нет", ds[0][1]["take"] is False and "action" not in ds[0][1])
+        ok("тап открывает «Дела»", ds[0][1]["url"] == "http://testserver/?tab=tasks")
+        ok("tag постоянный на пользователя", ds[0][1]["tag"] == f"today-{u_papa['id']}")
+        ok("badge — число", isinstance(ds[0][1]["badge"], int))
+        ok("просроченные в сводку не попадают", "Просрочка в сводку" not in ds[0][1]["body"])
+        ok("задача без исполнителя никому не напоминает",
+           all("Без исполнителя сегодня" not in p["body"] for _, p in ds))
+        ok("напоминание события приходит отдельно, сводка не дублирует",
+           any(p["title"] == "Напоминание" and "Утреннее событие" in p["body"] for _, p in SENT)
+           and "Утреннее событие" not in ds[0][1]["body"])
+        with db.db() as con:
+            lr = con.execute("SELECT last_daily_remind_at FROM users WHERE id=?",
+                             (u_papa["id"],)).fetchone()["last_daily_remind_at"]
+        ok("last_daily_remind_at проставлен", lr is not None)
+        clear()
+        with mock.patch.object(db, "utcnow",
+                               return_value=datetime(2026, 12, 14, 6, 30, tzinfo=timezone.utc)):
+            scheduler.tick()
+        ok("повторно за день не приходит", not daily_sent())
+        # у админа дел на сегодня нет: пуша нет и отметки нет;
+        # дело появляется в течение часа — пуш уходит
+        with db.db() as con:
+            lr = con.execute("SELECT last_daily_remind_at FROM users WHERE id=?",
+                             (admin_id,)).fetchone()["last_daily_remind_at"]
+        ok("дел нет — пуша нет и отметка не ставится", lr is None)
+        mama.post("/api/items", json={"title": "Позднее дело", "assigned_to": admin_id,
+                                      "due_at": due_local(2026, 12, 14)})
+        clear()
+        with mock.patch.object(db, "utcnow",
+                               return_value=datetime(2026, 12, 14, 6, 40, tzinfo=timezone.utc)):
+            scheduler.tick()
+        ds = daily_sent()
+        ok("дело появилось в течение часа — сводка ушла",
+           len(ds) == 1 and ds[0][0] == admin_id and "Позднее дело" in ds[0][1]["body"])
+        # на следующий день приходит снова (завтрашнее дело становится сегодняшним)
+        clear()
+        with mock.patch.object(db, "utcnow",
+                               return_value=datetime(2026, 12, 15, 6, 0, tzinfo=timezone.utc)):
+            scheduler.tick()
+        ds = daily_sent()
+        ok("на следующий день приходит снова",
+           len(ds) == 1 and ds[0][0] == u_papa["id"]
+           and ds[0][1]["body"] == "1 дело на сегодня: Сводка завтра")
+        # тумблер выключен — тишина; включён обратно — приходит; >3 — обрезка
+        for i in (1, 2, 3, 4):
+            mama.post("/api/items", json={"title": f"16-е-{i}", "assigned_to": u_papa["id"],
+                                          "due_at": due_local(2026, 12, 16)})
+        papa.patch("/api/me/reminders", json={"enabled": False})
+        with db.db() as con:
+            con.execute("UPDATE users SET last_daily_remind_at=NULL WHERE id=?", (u_papa["id"],))
+        clear()
+        with mock.patch.object(db, "utcnow",
+                               return_value=datetime(2026, 12, 16, 6, 0, tzinfo=timezone.utc)):
+            scheduler.tick()
+        ok("тумблер выключен — пуша нет", not daily_sent())
+        r = papa.patch("/api/me/reminders", json={"enabled": True})
+        ok("настройка переживает перезапуск (хранится в БД)",
+           r.json()["daily_remind_enabled"] is True)
+        clear()
+        with mock.patch.object(db, "utcnow",
+                               return_value=datetime(2026, 12, 16, 6, 5, tzinfo=timezone.utc)):
+            scheduler.tick()
+        ds = daily_sent()
+        ok("включён обратно — приходит; >3: первые 3 + «и ещё N»",
+           len(ds) == 1
+           and ds[0][1]["body"] == "4 дела на сегодня: 16-е-1, 16-е-2, 16-е-3 и ещё 1")
 
         print("== синк и выход ==")
         s = papa.get("/api/sync").json()

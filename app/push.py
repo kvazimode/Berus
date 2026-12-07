@@ -9,6 +9,7 @@
 6. кто-то нажал «Берусь»               -> notify_taken (пуш создателю, согласовано)
 7. «Спасибо» из пуша о выполнении      -> notify_thanks (пуш выполнившему)
 8. планирование недели (планировщик)   -> notify_planning (дела без даты)
+9. дела на сегодня, 9:00 (планировщик) -> notify_daily (сводка, только исполнителю)
 
 Пуши о задачах несут badge — число срочных открытых задач получателя
 (счётчик на иконке приложения); назначение — кнопку «Выполнено» (action=done).
@@ -284,6 +285,21 @@ def notify_planning(user_id: int, count: int) -> None:
         "Планирование недели",
         f"{count} {word} ждут даты. Разложим на неделю?",
         url=db.BASE_URL + "/?tab=tasks", tag=f"planning-{user_id}"), badge=True)
+
+
+def notify_daily(user_id: int, titles: list[str]) -> None:
+    """Триггер 9 (планировщик): сводка открытых дел со сроком сегодня (9:00).
+    Только список, без статистики и оценок; при n == 0 не вызывать.
+    tag постоянный на пользователя — вчерашний пуш замещается сегодняшним."""
+    n = len(titles)
+    word = plural_ru(n, "дело", "дела", "дел")
+    shown = ", ".join(titles[:3])
+    body = f"{n} {word} на сегодня: {shown}"
+    if n > 3:
+        body += f" и ещё {n - 3}"
+    send_to_users([user_id], make_payload(
+        "Дела на сегодня", body,
+        url=db.BASE_URL + "/?tab=tasks", tag=f"today-{user_id}"), badge=True)
 
 
 def notify_test(user: dict) -> int:

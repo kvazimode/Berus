@@ -170,6 +170,10 @@ class PlanningPatch(BaseModel):
     hour: int | None = None  # 0–23, локальное время TZ семьи
 
 
+class RemindersPatch(BaseModel):
+    enabled: bool | None = None
+
+
 class ListIn(BaseModel):
     title: str
     type: str = "tasks"
@@ -305,6 +309,18 @@ def patch_planning(body: PlanningPatch, user: dict = Depends(auth.current_user))
         if "hour" in data:
             con.execute("UPDATE users SET planning_hour=? WHERE id=?",
                         (int(data["hour"]), user["id"]))
+        row = con.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
+    return db.public_user(dict(row), with_login=True)
+
+
+@app.patch("/api/me/reminders")
+def patch_reminders(body: RemindersPatch, user: dict = Depends(auth.current_user)):
+    """Сводное напоминание о делах на сегодня (9:00): тумблер самого пользователя."""
+    data = body.model_dump(exclude_unset=True)
+    with db.db() as con:
+        if "enabled" in data:
+            con.execute("UPDATE users SET daily_remind_enabled=? WHERE id=?",
+                        (int(bool(data["enabled"])), user["id"]))
         row = con.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
     return db.public_user(dict(row), with_login=True)
 

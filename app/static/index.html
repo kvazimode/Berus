@@ -769,6 +769,11 @@
         <div class="row">
           <button class="btn" @click="testPush()" :disabled="!push.subs.length">Проверить уведомление</button>
         </div>
+        <label class="checkline">
+          <input type="checkbox" :checked="me && me.daily_remind_enabled"
+                 @change="saveReminders({ enabled: $event.target.checked })">
+          Напоминать о делах на сегодня в 9:00
+        </label>
         <div class="field-label">Мои устройства</div>
         <template x-for="s in push.subs" :key="s.id">
           <div class="device-row">

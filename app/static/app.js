@@ -442,6 +442,12 @@ function app() {
         await this.sync();
       } catch (e) { this.showToast(e.message); }
     },
+    async saveReminders(patch) {
+      try {
+        await this.api('PATCH', '/api/me/reminders', patch);
+        await this.sync();
+      } catch (e) { this.showToast(e.message); }
+    },
 
     // ------------------------------------------------------------------ пуш
     get pushStatusText() {

@@ -218,6 +218,12 @@ MIGRATIONS: list[tuple[int, str]] = [
     ALTER TABLE users ADD COLUMN planning_hour INTEGER NOT NULL DEFAULT 18;
     ALTER TABLE users ADD COLUMN last_planning_at TEXT;
     """),
+    (5, """
+    -- сводное напоминание о делах на сегодня (9:00, тумблер per-user).
+    -- remind_at у задач остаётся NULL — шаг 1 tick() их не подхватывает.
+    ALTER TABLE users ADD COLUMN daily_remind_enabled INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE users ADD COLUMN last_daily_remind_at TEXT;
+    """),
 ]
 
 
@@ -292,7 +298,8 @@ def public_user(u: dict, with_login: bool = False) -> dict:
            "assignable": bool(u.get("assignable", 1)),
            "planning_enabled": bool(u.get("planning_enabled", 1)),
            "planning_dow": u.get("planning_dow", 6),
-           "planning_hour": u.get("planning_hour", 18)}
+           "planning_hour": u.get("planning_hour", 18),
+           "daily_remind_enabled": bool(u.get("daily_remind_enabled", 1))}
     if with_login:
         out["login"] = u["login"]
     return out
