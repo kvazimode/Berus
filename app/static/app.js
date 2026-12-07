@@ -54,7 +54,10 @@ function app() {
     toast: null,
     weekdayNames: WEEKDAYS,
     pendingItem: null,
+    pendingTab: null,
     _toastTimer: null,
+    _bursts: 0,
+    _filterRestored: false,
     _mq: null,
     _swipeY: null,
     _swipeEl: null,
@@ -69,6 +72,8 @@ function app() {
       // deep-link читаем ДО initRoot: корневой replaceState очищает query
       const params = new URLSearchParams(location.search);
       if (params.get('item')) this.pendingItem = Number(params.get('item'));
+      const tabParam = params.get('tab');  // пуш планирования ведёт на «Дела»
+      if (['home', 'tasks', 'calendar', 'shopping'].includes(tabParam)) this.pendingTab = tabParam;
       // корневая запись истории = вкладка «Главная»; deep-link ляжет поверх неё
       Nav.initRoot();
 
@@ -82,6 +87,12 @@ function app() {
       Nav.register('list', { show: p => { this.listSheet = p; }, hide: () => { this.listSheet = null; } });
       Nav.register('settings', { show: () => { this.settingsOpen = true; }, hide: () => { this.settingsOpen = false; } });
       Nav.register('history', { show: () => { this.historyOpen = true; }, hide: () => { this.historyOpen = false; } });
+
+      // фильтр ленты запоминается per-user; восстановление — в sync при первом me
+      this.$watch('personFilter', v => {
+        if (!this.me) return;
+        try { localStorage.setItem('berus-filter-' + this.me.id, v); } catch (e) {}
+      });
 
       // вкладка — из состояния истории: назад из дел/календаря/списков → «Главная».
       // Прямое присваивание (без goTab), чтобы не было ре-ентранса и записей.
@@ -134,6 +145,11 @@ function app() {
 
     async afterLogin() {
       await this.sync();
+      if (this.pendingTab) {
+        const t = this.pendingTab;
+        this.pendingTab = null;
+        this.goTab(t);
+      }
       try {
         const cfg = await this.api('GET', '/api/config');
         this.tz = cfg.tz;
@@ -217,6 +233,14 @@ function app() {
         this.push.subs = d.push_subs;
         this.online = true;
         this.now = new Date();
+        if (this.me && !this._filterRestored) {
+          this._filterRestored = true;  // один раз за сессию, дальше выбор пользователя не перетираем
+          try {
+            const v = localStorage.getItem('berus-filter-' + this.me.id);
+            if (v === 'all' || v === 'mine') this.personFilter = v;
+            else if (v !== null && d.users.some(u => u.id === Number(v))) this.personFilter = Number(v);
+          } catch (e) {}
+        }
         if (this.shopListId === null || !this.shopLists.some(l => l.id === this.shopListId)) {
           this.shopListId = this.shopLists.length ? this.shopLists[0].id : null;
         }
@@ -227,13 +251,87 @@ function app() {
           if (it) this.openItem(it);
           else this.showToast('Задача не найдена или недоступна');
         }
+        this.updateBadge();  // после каждого sync (в т.ч. после завершения задачи)
       } catch (e) { this.online = false; }
     },
 
-    showToast(msg) {
-      this.toast = msg;
+    // счётчик на иконке приложения (Badging API) = личные срочные задачи
+    updateBadge() {
+      try {
+        const n = this.myUrgentCount;
+        if (n > 0) {
+          if (!navigator.setAppBadge) return;
+          const p = navigator.setAppBadge(n);
+          if (p && p.catch) p.catch(() => {});
+        } else {
+          if (!navigator.clearAppBadge) return;
+          const p = navigator.clearAppBadge();
+          if (p && p.catch) p.catch(() => {});
+        }
+      } catch (e) {}
+    },
+
+    showToast(msg, action) {
+      this.toast = { text: msg, label: action?.label, run: action?.run };
       clearTimeout(this._toastTimer);
-      this._toastTimer = setTimeout(() => { this.toast = null; }, 3000);
+      this._toastTimer = setTimeout(() => { this.toast = null; }, action ? 4000 : 3000);
+    },
+
+    // ------------------------------------------------------- хлопушка / вибро
+    // координаты залпа: центр нажатого элемента; без event — низ по центру.
+    // ВАЖНО: вызывать до первого await — currentTarget жив только во время dispatch
+    burstPoint(ev) {
+      if (ev && ev.currentTarget && ev.currentTarget.getBoundingClientRect) {
+        const r = ev.currentTarget.getBoundingClientRect();
+        return [r.left + r.width / 2, r.top + r.height / 2];
+      }
+      return [window.innerWidth / 2, window.innerHeight - 90];
+    },
+
+    burst(x, y, big) {
+      try {
+        if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        if (this._bursts >= 2) return;  // не более двух одновременных залпов
+        const box = document.createElement('div');
+        box.className = 'confetti';
+        const colors = ['#4f46e5', '#22c55e', '#f59e0b', '#ec4899', '#3b82f6', '#f97316'];
+        const n = big ? 28 + Math.floor(Math.random() * 9) : 14 + Math.floor(Math.random() * 5);
+        for (let i = 0; i < n; i++) {
+          const p = document.createElement('div');
+          p.className = 'confetti-piece';
+          const size = 6 + Math.random() * 4;
+          const ang = Math.random() * Math.PI * 2;
+          const dist = (big ? 100 : 60) + Math.random() * (big ? 120 : 80);
+          p.style.left = `${x}px`;
+          p.style.top = `${y}px`;
+          p.style.width = `${size}px`;
+          p.style.height = `${size}px`;
+          p.style.background = colors[i % colors.length];
+          if (Math.random() < 0.5) p.style.borderRadius = '50%';  // квадрат/круг
+          p.style.setProperty('--dx', `${Math.cos(ang) * dist}px`);
+          p.style.setProperty('--dy', `${Math.sin(ang) * dist - (big ? 70 : 45)}px`);
+          p.style.setProperty('--rot', `${Math.round(Math.random() * 720 - 360)}deg`);
+          box.appendChild(p);
+        }
+        document.body.appendChild(box);
+        this._bursts += 1;
+        setTimeout(() => { box.remove(); this._bursts -= 1; }, 850);
+      } catch (e) { /* украшение не должно ломать действие */ }
+    },
+
+    buzz(pattern) {
+      try { navigator.vibrate?.(pattern); } catch (e) {}
+    },
+
+    // отмена завершения из тоста: возвращаем статус, у повторяющейся — и дату
+    async undoDone(id, repeat, prevDue) {
+      try {
+        const updated = await this.api('POST', `/api/items/${id}/done`, { done: false });
+        if (repeat !== 'none' && prevDue && updated && updated.due_at !== prevDue) {
+          await this.api('PATCH', `/api/items/${id}`, { due_at: prevDue });
+        }
+        await this.sync();
+      } catch (e) { this.showToast(e.message); }
     },
 
     // ------------------------------------------------------- оверлеи / назад
@@ -291,6 +389,7 @@ function app() {
       Nav.initRoot();  // после выхода корень — «Главная»
       this.tab = 'home';
       this.me = null;
+      this._filterRestored = false;  // следующий вход восстановит фильтр уже своего пользователя
       this.users = []; this.lists = []; this.notes = []; this.items = []; this.shopping = [];
     },
 
@@ -326,6 +425,17 @@ function app() {
     async toggleAssignable(u) {
       try {
         await this.api('PATCH', `/api/users/${u.id}`, { assignable: !u.assignable });
+        await this.sync();
+      } catch (e) { this.showToast(e.message); }
+    },
+
+    // ---------------------------------------------------- планирование недели
+    get planningHours() {
+      return Array.from({ length: 24 }, (_, h) => ({ value: h, label: `${pad(h)}:00` }));
+    },
+    async savePlanning(patch) {
+      try {
+        await this.api('PATCH', '/api/me/planning', patch);
         await this.sync();
       } catch (e) { this.showToast(e.message); }
     },
@@ -462,6 +572,40 @@ function app() {
     },
 
     get feedCount() { return this.feedSections.reduce((n, s) => n + s.items.length, 0); },
+
+    // выполнено сегодня (локальный день браузера), с учётом фильтра персоны
+    get doneTodayCount() {
+      const today = localDateStr(this.now);
+      return this.items.filter(it => it.kind === 'task' && it.status === 'done'
+        && it.done_at && localDateStr(new Date(it.done_at)) === today
+        && this.personMatch(it)).length;
+    },
+
+    // личные срочные: мои открытые задачи из «Просрочено»/«Сегодня».
+    // Каждый пункт классифицируется один раз (сначала overdue, как в feedSections)
+    get myUrgentItems() {
+      if (!this.me) return [];
+      const now = this.now, today = localDateStr(now);
+      const out = [];
+      for (const it of this.items) {
+        if (it.kind !== 'task' || it.status !== 'open'
+            || it.assigned_to !== this.me.id || !it.due_at) continue;
+        const d = new Date(it.due_at);
+        const ds = localDateStr(d);
+        const overdue = it.is_all_day ? ds < today : d < now;
+        if (overdue || ds === today) out.push({ it, overdue });
+      }
+      return out;
+    },
+    get myOverdueCount() { return this.myUrgentItems.filter(x => x.overdue).length; },
+    get myTodayCount() { return this.myUrgentItems.filter(x => !x.overdue).length; },
+    get myUrgentCount() { return this.myUrgentItems.length; },
+    get greetingText() {
+      const n = this.myTodayCount, m = this.myOverdueCount;
+      let s = `Тебе на сегодня: ${n} ${pluralRu(n, 'дело', 'дела', 'дел')}`;
+      if (m > 0) s += ` · просрочено ${m} ${pluralRu(m, 'дело', 'дела', 'дел')}`;
+      return s;
+    },
 
     // ---------------------------------------------------------------- главная
     // открытые дела: сначала со сроком (по возрастанию), затем без срока
@@ -758,19 +902,43 @@ function app() {
       } catch (e) { this.showToast(e.message); }
     },
 
-    async doneFromSheet(done) {
+    async doneFromSheet(done, ev) {
+      const s = this.sheet;
+      const id = s.id, repeat = s.repeat, prevDue = s.due_at;
+      const isTask = s.kind === 'task' && s.list_type !== 'shopping';
+      const [x, y] = this.burstPoint(ev);
       try {
-        await this.api('POST', `/api/items/${this.sheet.id}/done`, { done });
+        await this.api('POST', `/api/items/${id}/done`, { done });
         Nav.back();
         await this.sync();
-        this.showToast(done ? 'Выполнено' : 'Возвращено в работу');
+        if (done && isTask) {
+          const big = this.myUrgentCount === 0;  // у me не осталось задач overdue/today
+          this.burst(x, y, big);
+          this.buzz(big ? [12, 40, 18] : 10);
+          this.showToast(big ? 'На сегодня всё 🎉' : 'Выполнено',
+            { label: 'Отменить', run: () => this.undoDone(id, repeat, prevDue) });
+        } else {
+          this.showToast(done ? 'Выполнено' : 'Возвращено в работу');
+        }
       } catch (e) { this.showToast(e.message); }
     },
 
-    async toggleDone(it) {
+    async toggleDone(it, ev) {
+      const completing = it.status !== 'done';
+      const isTask = it.kind === 'task' && it.list_type !== 'shopping';
+      const prevDue = it.due_at;
+      const [x, y] = this.burstPoint(ev);
       try {
-        await this.api('POST', `/api/items/${it.id}/done`, { done: it.status !== 'done' });
+        await this.api('POST', `/api/items/${it.id}/done`, { done: completing });
         await this.sync();
+        // хлопушка/вибро/отмена — только задачи (не покупки) и только open->done
+        if (completing && isTask) {
+          const big = this.myUrgentCount === 0;  // у me не осталось задач overdue/today
+          this.burst(x, y, big);
+          this.buzz(big ? [12, 40, 18] : 10);
+          this.showToast(big ? 'На сегодня всё 🎉' : 'Выполнено',
+            { label: 'Отменить', run: () => this.undoDone(it.id, it.repeat, prevDue) });
+        }
       } catch (e) { this.showToast(e.message); }
     },
 

@@ -13,6 +13,7 @@
   --accent-soft: #eef2ff;
   --danger: #dc2626;
   --danger-line: #f0c4c4;
+  --success: #22c55e;
   --warn-bg: #fef3c7;
   --note-bg: #fff8e1;
   --note-line: #f5c542;
@@ -37,6 +38,7 @@
   --accent-soft: #262a3d;
   --danger: #f87171;
   --danger-line: #5b2a2a;
+  --success: #4ade80;
   --warn-bg: #3a3113;
   --note-bg: #2a2618;
   --note-line: #d1a520;
@@ -259,6 +261,8 @@ input:-webkit-autofill, textarea:-webkit-autofill, select:-webkit-autofill {
 .block-head { display: flex; align-items: center; justify-content: space-between; }
 /* ссылка «все →» и счётчик записей — рядом друг с другом справа */
 .block-head-right { display: inline-flex; align-items: center; gap: 6px; }
+/* личная строка-приветствие над блоками Главной */
+.home-greeting { font-size: 14px; color: var(--muted); margin: 0 0 14px; }
 /* блоки Главной: расстояние между блоками даёт только gap */
 .home-blocks { display: flex; flex-direction: column; gap: 28px; }
 .home-block .block-head { margin-top: 0; }
@@ -306,6 +310,7 @@ input:-webkit-autofill, textarea:-webkit-autofill, select:-webkit-autofill {
 .repeat-mark { color: var(--accent); }
 .listname { background: var(--accent-soft); border-radius: 6px; padding: 0 6px; }
 .empty { color: var(--muted); text-align: center; padding: 26px 12px; font-size: 14px; }
+.empty.reward { color: var(--success); font-weight: 600; }
 
 /* -------------------------------------------------------------- календарь */
 .cal-head { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
@@ -428,6 +433,10 @@ input:-webkit-autofill, textarea:-webkit-autofill, select:-webkit-autofill {
   left: 50%;
   transform: translateX(-50%);
   z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
   background: var(--toast-bg);
   color: var(--toast-text);
   border-radius: 999px;
@@ -437,3 +446,21 @@ input:-webkit-autofill, textarea:-webkit-autofill, select:-webkit-autofill {
   text-align: center;
   box-shadow: var(--shadow);
 }
+.toast-action {
+  background: transparent;
+  border: none;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  padding: 2px 4px;
+  flex-shrink: 0;
+}
+
+/* ---------------------------------------------------- хлопушка (confetti) */
+.confetti { position: fixed; inset: 0; pointer-events: none; z-index: 120; }
+.confetti-piece { position: absolute; animation: confetti-fly .8s ease-out forwards; }
+@keyframes confetti-fly {
+  from { transform: translate(0, 0) rotate(0deg); opacity: 1; }
+  to { transform: translate(var(--dx), var(--dy)) rotate(var(--rot)); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .confetti { display: none; } }

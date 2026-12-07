@@ -1,13 +1,12 @@
 /* Берусь — Service Worker: app-shell, Web Push, кнопка «Берусь». */
 'use strict';
 
-const CACHE = 'berus-shell-v17';
+const CACHE = 'berus-shell-v18';
+// app.js/nav.js/styles.css запрашиваются с ?v=BUILD и в кэш по неверсионным
+// ключам не попадают — в прекэше только то, что реально используется
 const SHELL = [
   '/',
   '/index.html',
-  '/styles.css',
-  '/app.js',
-  '/nav.js',
   '/manifest.json',
   '/vendor/alpine.min.js',
   '/icons/icon-splash-192-v3.png',
@@ -78,16 +77,30 @@ self.addEventListener('push', event => {
   try { p = event.data.json(); }
   catch (_) { p = { title: 'Берусь!', body: event.data ? event.data.text() : '' }; }
 
+  // p.badge — ЧИСЛО для счётчика на иконке приложения (options.badge ниже —
+  // это картинка уведомления, её не трогаем). Обновляем независимо от показа.
+  if (typeof p.badge === 'number') {
+    try {
+      const r = p.badge > 0 ? self.navigator.setAppBadge(p.badge)
+                            : self.navigator.clearAppBadge();
+      if (r && r.catch) r.catch(() => {});
+    } catch (_) {}
+  }
+
   const options = {
     body: p.body || '',
     icon: '/icons/icon-maskable-192.png',
     badge: '/icons/badge-96.png',
     tag: p.tag || undefined,
     renotify: !!p.tag,
-    data: { url: p.url || '/', item_id: p.item_id || null, take: !!p.take },
+    data: { url: p.url || '/', item_id: p.item_id || null, take: !!p.take,
+            action: p.action || null },
   };
-  // Кнопка ровно одна — «Берусь», только для задач без исполнителя
+  // Кнопка ровно одна: «Берусь» (задача без исполнителя), «Выполнено»
+  // (назначение) или «Спасибо» (выполнено не создателем). У напоминаний нет.
   if (p.take) options.actions = [{ action: 'take', title: 'Берусь' }];
+  else if (p.action === 'done') options.actions = [{ action: 'done', title: 'Выполнено' }];
+  else if (p.action === 'thanks') options.actions = [{ action: 'thanks', title: 'Спасибо' }];
   event.waitUntil(self.registration.showNotification(p.title || 'Берусь!', options));
 });
 
@@ -95,31 +108,39 @@ self.addEventListener('notificationclick', event => {
   const data = event.notification.data || {};
   event.notification.close();
 
-  if (event.action === 'take' && data.item_id) {
-    event.waitUntil((async () => {
-      try {
-        const resp = await fetch('/api/items/' + data.item_id + '/take', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-        });
-        if (resp.ok) {
-          // назначено на нажавшего; обновляем открытые окна приложения
-          const wins = await self.clients.matchAll({ type: 'window' });
-          wins.forEach(c => c.postMessage({ type: 'sync' }));
-          return;
-        }
-        // 401 (сессия протухла) или 409 (уже взяли) — просто открыть задачу
-        await openUrl(data.url);
-      } catch (_) {
-        await openUrl(data.url);
-      }
-    })());
+  if (data.item_id && ['take', 'done', 'thanks'].includes(event.action)) {
+    const req = {
+      take: ['/api/items/' + data.item_id + '/take', undefined],
+      done: ['/api/items/' + data.item_id + '/done', { done: true }],
+      thanks: ['/api/items/' + data.item_id + '/thanks', undefined],
+    }[event.action];
+    event.waitUntil(itemAction(req[0], req[1], data));
     return;
   }
 
   event.waitUntil(openUrl(data.url || '/'));
 });
+
+// действие из уведомления: при успехе синхронизируем открытые окна,
+// при не-ok (401 сессия протухла / 409 уже взяли / 400 и т.п.) — открываем задачу
+async function itemAction(path, body, data) {
+  try {
+    const resp = await fetch(path, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (resp.ok) {
+      const wins = await self.clients.matchAll({ type: 'window' });
+      wins.forEach(c => c.postMessage({ type: 'sync' }));
+      return;
+    }
+    await openUrl(data.url);
+  } catch (_) {
+    await openUrl(data.url);
+  }
+}
 
 async function openUrl(url) {
   const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });

@@ -107,8 +107,8 @@ def migration_v04_check():
         ok("миграция: событие не тронуто",
            e["due_at"] == "2026-12-05T14:30:00Z" and e["remind_at"] == "2026-12-05T13:30:00Z"
            and e["remind_offset_min"] == 60 and e["is_all_day"] == 0)
-        ok("миграция: repeat_interval_days добавлен, user_version=3",
-           "repeat_interval_days" in t and t["repeat_interval_days"] is None and ver == 3)
+        ok("миграция: repeat_interval_days добавлен, user_version=4",
+           "repeat_interval_days" in t and t["repeat_interval_days"] is None and ver == 4)
         db.init_db()  # повторный прогон — идемпотентность
         with db.db() as con:
             t2 = dict(con.execute("SELECT * FROM items WHERE kind='task'").fetchone())
@@ -194,6 +194,11 @@ def main():
         register_sub(mama, "mama")
         register_sub(papa, "papa")
         clear()
+        # планирование недели по умолчанию включено (Вс 18:00) — глушим, чтобы
+        # scheduler.tick() ниже не слал фоновые пуши в зависимости от дня запуска;
+        # отдельная секция в конце проверяет планирование с подменённым временем
+        with db.db() as con:
+            con.execute("UPDATE users SET planning_enabled=0")
 
         print("== cookie: HttpOnly, Secure по X-Forwarded-Proto, скольжение ==")
         c2 = TestClient(app)
@@ -715,6 +720,114 @@ def main():
         r = mama.post("/api/items", json={"title": "Повтор без даты", "repeat": "daily"}).json()
         ok("повтор без даты сброшен (create)", r["repeat"] == "none")
         clear()
+
+        print("== действия в пушах: «Выполнено» / «Спасибо» / badge ==")
+        clear()
+        t_act = mama.post("/api/items", json={"title": "С кнопкой", "assigned_to": u_papa["id"],
+                                              "due_at": iso_in(days=1)}).json()
+        ok("назначение: action=done", SENT[0][1]["action"] == "done")
+        ok("badge — число (не картинка)", isinstance(SENT[0][1]["badge"], int))
+        clear()
+        papa.post(f"/api/items/{t_act['id']}/done", json={"done": True})
+        ok("выполнение: action=thanks", SENT[0][1]["action"] == "thanks")
+        clear()
+        r = mama.post(f"/api/items/{t_act['id']}/thanks")
+        ok("«Спасибо»: пуш выполнившему", r.status_code == 200 and recipients() == [u_papa["id"]])
+        ok("текст «Спасибо!»", SENT[0][1]["title"] == "Спасибо!"
+           and "Мама благодарит" in SENT[0][1]["body"])
+        clear()
+        ok("«Спасибо» себе — пуша нет",
+           papa.post(f"/api/items/{t_act['id']}/thanks").status_code == 200 and not SENT)
+        ok("«Спасибо» на невыполненную -> 400",
+           mama.post(f"/api/items/{t_act['id']}/done", json={"done": False}).status_code == 200
+           and mama.post(f"/api/items/{t_act['id']}/thanks").status_code == 400)
+        ok("«Спасибо» на невидимую -> 404 (can_view)",
+           papa.post(f"/api/items/{it_self_priv['id']}/thanks").status_code == 404)
+        ok("«Спасибо» без сессии -> 401",
+           anon.post(f"/api/items/{t_act['id']}/thanks").status_code == 401)
+        # badge per-user: задача на сегодня увеличивает счётчик получателя на 1
+        clear()
+        with db.db() as con:
+            b0 = push.urgent_open_count(con, u_papa["id"])
+        mama.post("/api/items", json={"title": "Сегодняшняя", "assigned_to": u_papa["id"],
+                                      "due_at": db.iso(db.utcnow())})
+        ok("badge = срочные открытые получателя (просрочено+сегодня)",
+           SENT[0][1]["badge"] == b0 + 1)
+        clear()
+        ev_btn = mama.post("/api/items", json={"title": "Событие без кнопки", "kind": "event",
+                                               "assigned_to": u_papa["id"],
+                                               "due_at": iso_in(minutes=30),
+                                               "remind_offset_min": 60}).json()
+        scheduler.tick()
+        p_rem = next(p for _, p in SENT if p["title"] == "Напоминание")
+        ok("напоминание: кнопки нет", "action" not in p_rem and p_rem["take"] is False)
+
+        print("== планирование недели ==")
+        r = papa.patch("/api/me/planning", json={"dow": 6, "hour": 18})
+        ok("PATCH /api/me/planning меняет свои настройки",
+           r.status_code == 200 and r.json()["planning_dow"] == 6 and r.json()["planning_hour"] == 18)
+        ok("невалидный dow -> 400", papa.patch("/api/me/planning", json={"dow": 7}).status_code == 400)
+        ok("невалидный hour -> 400", papa.patch("/api/me/planning", json={"hour": 24}).status_code == 400)
+        ok("planning_* отдаётся в /api/me", all(k in papa.get("/api/me").json()
+           for k in ("planning_enabled", "planning_dow", "planning_hour")))
+        # закрываем прежние задачи папы без даты — останутся ровно две новые
+        for old in (it_free, t_take, it_priv, it_other_priv):
+            papa.post(f"/api/items/{old['id']}/done", json={"done": True})
+        mama.post("/api/items", json={"title": "Без даты 1", "assigned_to": u_papa["id"]})
+        mama.post("/api/items", json={"title": "Без даты 2", "assigned_to": u_papa["id"]})
+        papa.patch("/api/me/planning", json={"enabled": True})
+        clear()
+
+        def planning_sent():
+            return [(uid, p) for uid, p in SENT if p["title"] == "Планирование недели"]
+
+        # воскресенье 18:00 MSK (UTC+3)
+        sun = datetime(2026, 12, 13, 15, 0, tzinfo=timezone.utc)
+        with mock.patch.object(db, "utcnow", return_value=sun):
+            scheduler.tick()
+        plans = planning_sent()
+        ok("Вс 18:00 — пуш только тому, у кого есть дела без даты",
+           len(plans) == 1 and plans[0][0] == u_papa["id"])
+        ok("текст: плюрализация, без статистики",
+           plans[0][1]["body"] == "2 дела ждут даты. Разложим на неделю?")
+        ok("тап ведёт на «Дела»", plans[0][1]["url"] == "http://testserver/?tab=tasks")
+        ok("кнопки в планировании нет", plans[0][1]["take"] is False and "action" not in plans[0][1])
+        ok("badge в планировании — число", isinstance(plans[0][1]["badge"], int))
+        clear()
+        with mock.patch.object(db, "utcnow", return_value=sun + timedelta(minutes=1)):
+            scheduler.tick()
+        ok("повторно в то же часовое окно не шлёт", not planning_sent())
+        clear()
+        # тихие часы: Вс 23:00 MSK — планирование молчит (даже если час выбран ночной)
+        with db.db() as con:
+            con.execute("UPDATE users SET last_planning_at=NULL, planning_hour=23 WHERE id=?",
+                        (u_papa["id"],))
+        with mock.patch.object(db, "utcnow",
+                               return_value=datetime(2026, 12, 13, 20, 0, tzinfo=timezone.utc)):
+            scheduler.tick()
+        ok("тихие часы 22–08: планирование молчит", not planning_sent())
+        clear()
+        # не в свой день недели (Пн 18:00 MSK при настройке Вс)
+        with db.db() as con:
+            con.execute("UPDATE users SET planning_hour=18 WHERE id=?", (u_papa["id"],))
+        with mock.patch.object(db, "utcnow",
+                               return_value=datetime(2026, 12, 14, 15, 0, tzinfo=timezone.utc)):
+            scheduler.tick()
+        ok("не в свой день недели — молчит", not planning_sent())
+        clear()
+        # выключенный тумблер
+        papa.patch("/api/me/planning", json={"enabled": False})
+        with db.db() as con:
+            con.execute("UPDATE users SET last_planning_at=NULL WHERE id=?", (u_papa["id"],))
+        with mock.patch.object(db, "utcnow", return_value=sun + timedelta(hours=1)):
+            scheduler.tick()
+        ok("тумблер выключен — молчит", not planning_sent())
+        ok("плюрализатор: 1 дело / 2 дела / 5 дел / 11 дел / 21 дело",
+           push.plural_ru(1, "дело", "дела", "дел") == "дело"
+           and push.plural_ru(2, "дело", "дела", "дел") == "дела"
+           and push.plural_ru(5, "дело", "дела", "дел") == "дел"
+           and push.plural_ru(11, "дело", "дела", "дел") == "дел"
+           and push.plural_ru(21, "дело", "дела", "дел") == "дело")
 
         print("== синк и выход ==")
         s = papa.get("/api/sync").json()

@@ -96,6 +96,10 @@
 
       <!-- ============================ ГЛАВНАЯ ============================ -->
       <section x-show="tab === 'home'">
+        <div class="home-greeting" x-show="me">
+          <span x-show="myUrgentCount" x-text="greetingText"></span>
+          <span x-show="!myUrgentCount">На сегодня всё 🎉</span>
+        </div>
         <div class="home-blocks">
 
           <div class="home-block">
@@ -129,7 +133,7 @@
             <template x-for="it in homeTasks" :key="it.id">
               <div class="item-row" @click="openItem(it)">
                 <input type="checkbox" class="check" :checked="it.status === 'done'"
-                       @click.stop="toggleDone(it)" :aria-label="'Выполнить: ' + it.title">
+                       @click.stop="toggleDone(it, $event)" :aria-label="'Выполнить: ' + it.title">
                 <div class="item-main">
                   <div class="item-title" x-text="it.title"></div>
                   <div class="item-meta">
@@ -217,7 +221,7 @@
             <template x-for="it in sec.items" :key="it.id">
               <div class="item-row" @click="openItem(it)">
                 <input type="checkbox" class="check" :checked="it.status === 'done'"
-                       @click.stop="toggleDone(it)" :aria-label="'Выполнить: ' + it.title">
+                       @click.stop="toggleDone(it, $event)" :aria-label="'Выполнить: ' + it.title">
                 <div class="item-main">
                   <div class="item-title" x-text="it.title"></div>
                   <div class="item-meta">
@@ -236,7 +240,11 @@
             </template>
           </div>
         </template>
-        <div class="empty" x-show="!feedCount">Пока пусто. Нажмите «＋», чтобы добавить дело.</div>
+        <div class="empty reward" x-show="!feedCount && doneTodayCount">
+          На сегодня всё 🎉
+          <div class="muted small">Отдыхай или добавь новое</div>
+        </div>
+        <div class="empty" x-show="!feedCount && !doneTodayCount">Пока пусто. Нажмите «＋», чтобы добавить дело.</div>
       </section>
 
       <!-- ============================ КАЛЕНДАРЬ (с понедельника) ============================ -->
@@ -272,7 +280,7 @@
             <div class="item-row" :class="{past: isPastEvent(it), done: it.status === 'done'}"
                  @click="openItem(it)">
               <input x-show="it.kind === 'task'" type="checkbox" class="check"
-                     :checked="it.status === 'done'" @click.stop="toggleDone(it)">
+                     :checked="it.status === 'done'" @click.stop="toggleDone(it, $event)">
               <span class="event-mark" x-show="it.kind === 'event'">📅</span>
               <div class="item-main">
                 <div class="item-title" x-text="it.title"></div>
@@ -391,7 +399,7 @@
                       @click="sheet.mode = 'edit'">Изменить</button>
               <button type="button" class="btn primary"
                       x-show="sheet.kind === 'task' && sheet.status === 'open' && sheetCanEdit"
-                      @click="doneFromSheet(true)">Выполнено</button>
+                      @click="doneFromSheet(true, $event)">Выполнено</button>
               <button type="button" class="btn"
                       x-show="sheet.kind === 'task' && sheet.status === 'done' && sheetCanEdit"
                       @click="doneFromSheet(false)">Вернуть в работу</button>
@@ -507,7 +515,7 @@
               <button type="button" class="btn primary" x-show="sheet.kind === 'task' && !sheet.assigned_to"
                       @click="takeItem()">Берусь</button>
               <button type="button" class="btn" x-show="sheetCanEdit && sheet.kind === 'task' && sheet.status === 'open'"
-                      @click="doneFromSheet(true)">✓ Выполнить</button>
+                      @click="doneFromSheet(true, $event)">✓ Выполнить</button>
               <button type="button" class="btn" x-show="sheetCanEdit && sheet.kind === 'task' && sheet.status === 'done'"
                       @click="doneFromSheet(false)">Вернуть в работу</button>
             </div>
@@ -773,6 +781,36 @@
       </div>
 
       <div class="settings-section">
+        <div class="section-title">Планирование недели</div>
+        <label class="checkline">
+          <input type="checkbox" :checked="me && me.planning_enabled"
+                 @change="savePlanning({ enabled: $event.target.checked })">
+          Напоминать о делах без даты
+        </label>
+        <div class="row">
+          <select :value="me ? me.planning_dow : 6" aria-label="День недели"
+                  :disabled="!(me && me.planning_enabled)"
+                  @change="savePlanning({ dow: Number($event.target.value) })">
+            <option value="0">Понедельник</option>
+            <option value="1">Вторник</option>
+            <option value="2">Среда</option>
+            <option value="3">Четверг</option>
+            <option value="4">Пятница</option>
+            <option value="5">Суббота</option>
+            <option value="6">Воскресенье</option>
+          </select>
+          <select :value="me ? me.planning_hour : 18" aria-label="Час"
+                  :disabled="!(me && me.planning_enabled)"
+                  @change="savePlanning({ hour: Number($event.target.value) })">
+            <template x-for="h in planningHours" :key="h.value">
+              <option :value="h.value" x-text="h.label"></option>
+            </template>
+          </select>
+        </div>
+        <p class="muted small">Пуш придёт, только если есть дела без даты. Ночью (22:00–08:00) не беспокоим.</p>
+      </div>
+
+      <div class="settings-section">
         <div class="section-title">Смена пароля</div>
         <input type="password" x-model="pwForm.old" placeholder="Текущий пароль" autocomplete="current-password">
         <input type="password" x-model="pwForm.new" placeholder="Новый пароль" autocomplete="new-password">
@@ -832,6 +870,11 @@
     </div>
   </div>
 
-  <div class="toast" x-show="toast" x-text="toast" x-transition.opacity></div>
+  <div class="toast" x-show="toast" x-transition.opacity>
+    <span x-text="toast && toast.text"></span>
+    <button class="toast-action" x-show="toast && toast.label"
+            x-text="toast && toast.label"
+            @click="toast.run(); toast = null"></button>
+  </div>
 </body>
 </html>

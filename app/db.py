@@ -210,6 +210,14 @@ MIGRATIONS: list[tuple[int, str]] = [
     CREATE INDEX idx_items_due ON items(due_at);
     CREATE INDEX idx_items_remind ON items(remind_at);
     """),
+    (4, """
+    -- планирование недели: персональный день/час пуша о делах без даты.
+    -- planning_dow: 0=Пн..6=Вс (как datetime.weekday()); по умолчанию Вс 18:00.
+    ALTER TABLE users ADD COLUMN planning_enabled INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE users ADD COLUMN planning_dow INTEGER NOT NULL DEFAULT 6;
+    ALTER TABLE users ADD COLUMN planning_hour INTEGER NOT NULL DEFAULT 18;
+    ALTER TABLE users ADD COLUMN last_planning_at TEXT;
+    """),
 ]
 
 
@@ -281,7 +289,10 @@ def all_users(con: sqlite3.Connection) -> list[dict]:
 def public_user(u: dict, with_login: bool = False) -> dict:
     out = {"id": u["id"], "name": u["name"], "color": u["color"],
            "is_admin": bool(u["is_admin"]),
-           "assignable": bool(u.get("assignable", 1))}
+           "assignable": bool(u.get("assignable", 1)),
+           "planning_enabled": bool(u.get("planning_enabled", 1)),
+           "planning_dow": u.get("planning_dow", 6),
+           "planning_hour": u.get("planning_hour", 18)}
     if with_login:
         out["login"] = u["login"]
     return out

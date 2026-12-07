@@ -164,6 +164,12 @@ class MyPasswordIn(BaseModel):
     new_password: str
 
 
+class PlanningPatch(BaseModel):
+    enabled: bool | None = None
+    dow: int | None = None   # 0=Пн..6=Вс (datetime.weekday())
+    hour: int | None = None  # 0–23, локальное время TZ семьи
+
+
 class ListIn(BaseModel):
     title: str
     type: str = "tasks"
@@ -279,6 +285,28 @@ def change_my_password(body: MyPasswordIn, user: dict = Depends(auth.current_use
         con.execute("UPDATE users SET pass_hash=? WHERE id=?",
                     (auth.hash_password(body.new_password), user["id"]))
     return {"ok": True}
+
+
+@app.patch("/api/me/planning")
+def patch_planning(body: PlanningPatch, user: dict = Depends(auth.current_user)):
+    """Планирование недели: настройки самого пользователя (только свои)."""
+    data = body.model_dump(exclude_unset=True)
+    if "dow" in data and not 0 <= int(data["dow"]) <= 6:
+        raise HTTPException(400, "День недели: от 0 (Пн) до 6 (Вс)")
+    if "hour" in data and not 0 <= int(data["hour"]) <= 23:
+        raise HTTPException(400, "Час: от 0 до 23")
+    with db.db() as con:
+        if "enabled" in data:
+            con.execute("UPDATE users SET planning_enabled=? WHERE id=?",
+                        (int(bool(data["enabled"])), user["id"]))
+        if "dow" in data:
+            con.execute("UPDATE users SET planning_dow=? WHERE id=?",
+                        (int(data["dow"]), user["id"]))
+        if "hour" in data:
+            con.execute("UPDATE users SET planning_hour=? WHERE id=?",
+                        (int(data["hour"]), user["id"]))
+        row = con.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
+    return db.public_user(dict(row), with_login=True)
 
 
 # --------------------------------------------------------------------- люди
@@ -695,6 +723,19 @@ def done_item(item_id: int, body: DoneIn, bg: BackgroundTasks,
     if body.done:
         bg.add_task(push.notify_done, updated, user)  # триггер 5 (внутри: не себе, не покупкам)
     return item_out(updated)
+
+
+@app.post("/api/items/{item_id}/thanks")
+def thanks_item(item_id: int, bg: BackgroundTasks,
+                user: dict = Depends(auth.current_user)):
+    """Кнопка «Спасибо» из пуша о выполнении: ответный пуш тому, кто выполнил.
+    Доступ — любой, кто видит задачу (can_view); себе не шлём (внутри notify)."""
+    with db.db() as con:
+        item = get_item_or_404(con, item_id, user)
+        if not item["done_by"]:
+            raise HTTPException(400, "Задача ещё не выполнена")
+    bg.add_task(push.notify_thanks, item, user)  # триггер 7
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ записки

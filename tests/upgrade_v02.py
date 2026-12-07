@@ -49,7 +49,10 @@ with db.db() as con:
     admin = con.execute("SELECT * FROM users ORDER BY id LIMIT 1").fetchone()
     papa = con.execute("SELECT * FROM users WHERE login='papa'").fetchone()
     item = con.execute("SELECT * FROM items WHERE id=?", (iid,)).fetchone()
-ok("версия стала 3 (цепочка v0.2 + v0.4)", ver == 3)
+ok("версия стала 4 (цепочка v0.2 + v0.4 + планирование)", ver == 4)
+ok("планирование: дефолты Вс 18:00, включено",
+   papa["planning_enabled"] == 1 and papa["planning_dow"] == 6
+   and papa["planning_hour"] == 18 and papa["last_planning_at"] is None)
 ok("колонка assignable добавлена", "assignable" in cols)
 ok("бутстрап-админ assignable=0", admin["assignable"] == 0)
 ok("существующий пользователь assignable=1", papa["assignable"] == 1)

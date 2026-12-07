@@ -1,4 +1,4 @@
-"""Фоновый цикл (раз в 30 сек): напоминания + авто-перенос повторяющихся событий.
+"""Фоновый цикл (раз в 30 сек): напоминания + авто-перенос событий + планирование недели.
 
 Повторяющаяся ЗАДАЧА переезжает при выполнении (эндпоинт /done), невыполненная
 остаётся в «Просрочено». Повторяющееся СОБЫТИЕ планировщик переносит сам после
@@ -125,6 +125,34 @@ def tick() -> None:
                 "UPDATE items SET due_at=?, remind_at=?, last_reminded_at=NULL WHERE id=?",
                 (new_due, new_remind, item["id"]))
             log.info("Событие %s перенесено на %s", item["id"], new_due)
+
+        # 3) планирование недели: в выбранные день/час (локальное время TZ семьи)
+        # пуш о делах БЕЗ даты. Тихие часы 22–08 — только для этого пуша.
+        local = db.utcnow().astimezone(db.family_tz())
+        if not (local.hour >= 22 or local.hour < 8):
+            for row in con.execute(
+                    "SELECT * FROM users WHERE planning_enabled=1").fetchall():
+                u = dict(row)
+                # weekday(): 0=Пн..6=Вс — та же конвенция, что planning_dow
+                if local.weekday() != u["planning_dow"] or local.hour != u["planning_hour"]:
+                    continue
+                if u["last_planning_at"]:
+                    last = db.parse_iso(u["last_planning_at"]).astimezone(db.family_tz())
+                    if (last.date(), last.hour) == (local.date(), local.hour):
+                        continue  # в это часовое окно уже отправляли
+                n = con.execute(
+                    """SELECT COUNT(*) AS c FROM items i
+                       JOIN lists l ON l.id = i.list_id
+                       WHERE i.kind='task' AND i.status='open' AND i.due_at IS NULL
+                         AND i.assigned_to=? AND l.type='tasks'""",
+                    (u["id"],)).fetchone()["c"]
+                if not n:
+                    continue  # нечего раскладывать — пуша нет
+                push.notify_planning(u["id"], n)
+                con.execute("UPDATE users SET last_planning_at=? WHERE id=?",
+                            (now, u["id"]))
+                log.info("Планирование недели: пуш пользователю %s (%s дел без даты)",
+                         u["id"], n)
 
 
 def _loop() -> None:
